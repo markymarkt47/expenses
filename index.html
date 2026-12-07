@@ -1,0 +1,1295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F3F6F2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0F1512" media="(prefers-color-scheme: dark)">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' https://script.google.com https://*.googleusercontent.com http://localhost:* http://127.0.0.1:*; form-action 'self'; base-uri 'none'; object-src 'none'">
+<title>Expense Capture</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+/* Plan: one narrow column for a phone. Ledger green on cool paper; amounts in mono, right aligned, like a receipt.
+   The fonts ship with the app, so it looks the same with no connection. */
+@font-face{font-family:"Hanken Grotesk";src:url(fonts/hanken-grotesk.woff2) format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:"JetBrains Mono";src:url(fonts/jetbrains-mono.woff2) format("woff2");font-weight:100 800;font-style:normal;font-display:swap}
+:root{--paper:#F3F6F2;--card:#FFFFFF;--ink:#17211C;--muted:#5C6962;--line:#D7DED8;--accent:#1F6B52;--accent-ink:#FFFFFF;--tint:#E4EFE9;--receipt:#FBFAF3;--good:#1E7A45;--warn:#9A5B00;--bad:#B3261E;--body:"Hanken Grotesk",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--paper:#0F1512;--card:#18211C;--ink:#E6EEE9;--muted:#98A69E;--line:#2B372F;--accent:#63C9A1;--accent-ink:#08130E;--tint:#1E2C25;--receipt:#1C2520;--good:#6FD39A;--warn:#F0B45A;--bad:#F2857C}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--paper);color:var(--ink);font:16px/1.45 var(--body);-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent;overscroll-behavior-y:contain}
+main{max-width:560px;margin:0 auto;padding:calc(14px + env(safe-area-inset-top,0px)) calc(16px + env(safe-area-inset-right,0px)) calc(40px + env(safe-area-inset-bottom,0px)) calc(16px + env(safe-area-inset-left,0px));display:flex;flex-direction:column;gap:14px}
+#app{display:flex;flex-direction:column;gap:14px}
+h1,h2,p{margin:0}
+h2{font-size:.8rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+button,input,select,textarea{font:inherit;color:inherit}
+button{touch-action:manipulation}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+.top{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.top h1{font-size:1.35rem;font-weight:700;letter-spacing:-.01em}
+.conn{font-size:.8rem;color:var(--muted);display:flex;align-items:center;gap:6px}
+.conn i{width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block}
+.conn[data-s="ok"] i{background:var(--good)} .conn[data-s="bad"] i{background:var(--bad)} .conn[data-s="off"] i{background:var(--warn)}
+
+.month{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:8px}
+.month .big{font-size:1.9rem;font-weight:600;line-height:1.1}
+.month .sub{color:var(--muted);font-size:.9rem}
+.bar{height:8px;border-radius:4px;background:var(--tint);overflow:hidden}
+.bar b{display:block;height:100%;width:0;background:var(--accent)}
+.bar b.over{background:var(--bad)}
+.flags{display:flex;flex-wrap:wrap;gap:6px}
+.pill{font-size:.78rem;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid var(--line);white-space:nowrap}
+.pill.over{color:var(--bad);border-color:var(--bad)} .pill.near{color:var(--warn);border-color:var(--warn)}
+.pill.prov{color:var(--accent);border-color:var(--accent)} .pill.pend{color:var(--warn);border-color:var(--warn)} .pill.post{color:var(--muted)}
+
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.act{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:14px;border-radius:12px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer;text-align:left;min-height:76px}
+.act.alt{background:var(--card);color:var(--ink);border-color:var(--line)}
+.act strong{font-size:1.02rem} .act span{font-size:.8rem;opacity:.85}
+.act[aria-disabled="true"],.act:disabled{opacity:.5;cursor:not-allowed}
+.act input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.act:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+#quickBtn{grid-column:1/-1}
+.hint{color:var(--muted);font-size:.84rem;display:none}
+.aside{color:var(--muted);font-size:.86rem}
+body.drop main{outline:2px dashed var(--accent);outline-offset:6px;border-radius:12px}
+/* With a mouse there is no camera: one upload tile, plus paste and drop. */
+@media (hover:hover) and (pointer:fine){.only-touch{display:none}.hint{display:block}#fileLabel{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}#quickBtn{grid-column:auto}}
+.notice{border:1px solid var(--line);border-left:4px solid var(--warn);background:var(--card);border-radius:8px;padding:10px 12px;font-size:.9rem;overflow-wrap:anywhere}
+.notice.bad{border-left-color:var(--bad)} .notice.good{border-left-color:var(--good)}
+.notice button{margin:6px 0 0;display:block}
+
+.work{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px}
+.work h2{color:var(--ink)}
+.row{display:flex;gap:10px;flex-wrap:wrap} .row>*{flex:1 1 140px;min-width:0} .row.wide>*{flex:1 1 220px}
+.f{display:flex;flex-direction:column;gap:4px;font-size:.8rem;color:var(--muted);font-weight:600}
+.f input,.f select,.f textarea{padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);font-weight:400;font-size:1rem;width:100%}
+.f textarea{min-height:64px;resize:vertical}
+.btns{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.btn{padding:10px 16px;border-radius:8px;border:1px solid var(--line);background:var(--card);cursor:pointer;font-weight:600}
+.btn.go{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.sm{padding:6px 12px;font-size:.86rem}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.check{display:flex;align-items:center;gap:8px;font-size:.92rem}
+.slip{background:var(--receipt);border:1px dashed var(--line);border-radius:6px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}
+.item{display:grid;grid-template-columns:minmax(0,1fr) 84px;gap:6px 10px;align-items:center;padding:6px 0;border-bottom:1px dashed var(--line)}
+.item:last-child{border-bottom:0}
+.item .nm{font-family:var(--mono);font-size:.82rem;overflow-wrap:anywhere}
+.item input{font-family:var(--mono);text-align:right;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);width:100%}
+.item select{grid-column:1/-1;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);width:100%}
+.sum{display:flex;flex-direction:column;gap:4px}
+.sum div{display:flex;justify-content:space-between;gap:10px;font-size:.92rem}
+.sum .tot{font-weight:700;border-top:1px solid var(--line);padding-top:6px}
+.sum .gap{color:var(--warn);font-size:.85rem;display:block}
+.cand{display:flex;gap:10px;align-items:flex-start;padding:10px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+.cand input{margin-top:4px}
+.cand small{color:var(--muted);display:block}
+.spin{display:flex;align-items:center;gap:10px;color:var(--muted)}
+.spin::before{content:"";flex:none;width:16px;height:16px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--accent);animation:sp 1s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+
+.recent{display:flex;flex-direction:column;gap:8px}
+.rhead{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.link{background:none;border:0;padding:4px 0;color:var(--accent);font-weight:600;font-size:.85rem;cursor:pointer}
+.list{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.ent{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:10px 14px;border-bottom:1px solid var(--line)}
+.ent:last-child{border-bottom:0}
+.ent .m{font-weight:600;overflow-wrap:anywhere} .ent .a{text-align:right;font-weight:600}
+.ent .d{color:var(--muted);font-size:.84rem;overflow-wrap:anywhere} .ent .s{text-align:right}
+/* What is still on this phone: a small picture when there is one, the state, and what can be done about it. */
+.wait{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;padding:10px 14px;border-bottom:1px solid var(--line);align-items:center}
+.wait:last-child{border-bottom:0}
+.wait .th{grid-row:1/3;width:40px;height:52px;border-radius:6px;background:var(--tint);object-fit:cover;display:block}
+.wait .th.none{display:flex;align-items:center;justify-content:center;color:var(--accent);font-weight:700;font-size:1.1rem}
+.wait .m{font-weight:600;overflow-wrap:anywhere} .wait .a{text-align:right;font-weight:600}
+.wait .d{color:var(--muted);font-size:.84rem;overflow-wrap:anywhere;grid-column:2/4}
+.wait .d.err{color:var(--bad)}
+.wait .do{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap}
+.empty{padding:14px;color:var(--muted);font-size:.92rem}
+.foot{color:var(--muted);font-size:.84rem} .foot a{color:var(--accent)} .foot.warn{color:var(--warn)}
+.help{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;font-size:.9rem}
+.help summary{cursor:pointer;font-weight:600}
+.help ul{margin:10px 0;padding-left:20px;display:flex;flex-direction:column;gap:6px}
+.help .btns{margin:10px 0 4px}
+</style>
+</head>
+<body>
+<main>
+<header class="top">
+  <h1>Expense Capture</h1>
+  <span class="conn" id="conn" data-s="wait" role="status"><i></i><span id="connText">Starting</span></span>
+</header>
+
+<section class="work" id="welcome" hidden>
+  <h2 id="welcomeTitle">Connect this phone to your ledger</h2>
+  <p id="welcomeText">Open the setup link from your Household Ledger sheet on this phone, or paste it here. To get the link, open the sheet on a computer and choose Ledger hub, then Phone app: set up.</p>
+  <label class="f">Setup link<textarea id="setupText" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste the whole link here"></textarea></label>
+  <div class="btns"><button class="btn go" id="setupGo" type="button">Connect</button><button class="btn" id="setupCancel" type="button" hidden>Cancel</button></div>
+  <div class="notice bad" id="setupErr" role="alert" hidden></div>
+</section>
+
+<div id="app" hidden>
+<section class="month" aria-labelledby="monthLabel">
+  <h2 id="monthLabel">This month</h2>
+  <div class="big num" id="monthSpent">$0</div>
+  <div class="sub" id="monthSub">Waiting for the ledger</div>
+  <div class="bar" id="monthBarWrap" hidden><b id="monthBar"></b></div>
+  <div class="flags" id="monthFlags"></div>
+</section>
+
+<section class="actions" aria-label="Add an expense">
+  <label class="act only-touch" id="camLabel" for="camInput">
+    <strong>Take a photo</strong><span id="camHint">Opens the camera</span>
+    <input type="file" id="camInput" accept="image/*" capture="environment">
+  </label>
+  <label class="act alt" id="fileLabel" for="fileInput">
+    <strong>Upload a screenshot</strong><span id="fileHint">Or any saved picture of a receipt</span>
+    <input type="file" id="fileInput" accept="image/*" multiple>
+  </label>
+  <button class="act alt" id="quickBtn" type="button"><strong>Quick entry</strong><span>Type what you bought</span></button>
+</section>
+<p class="hint" id="pasteHint">On a computer you can also paste a screenshot (Ctrl+V) or drop a picture anywhere on this page.</p>
+<div class="notice" id="notice" role="status" hidden></div>
+
+<section class="work" id="work" hidden aria-live="polite"></section>
+
+<section class="recent" id="queueBox" aria-labelledby="queueLabel" hidden>
+  <div class="rhead"><h2 id="queueLabel">On this phone</h2><button class="link" id="sendBtn" type="button">Send now</button></div>
+  <div class="list" id="queue"></div>
+</section>
+
+<section class="recent" aria-labelledby="recentLabel">
+  <div class="rhead"><h2 id="recentLabel">Latest in the ledger</h2><button class="link" id="refreshBtn" type="button">Refresh</button></div>
+  <div class="list" id="recent"><div class="empty">Nothing loaded yet.</div></div>
+</section>
+<p class="foot" id="feedLine" hidden></p>
+<p class="foot" id="footLine">Every entry is saved as a row in your <a id="sheetLink" target="_blank" rel="noopener">Household Ledger</a> Google Sheet. Receipt pictures are read once and not kept.</p>
+<details class="help" id="help">
+  <summary>Install, sharing and this phone's connection</summary>
+  <ul>
+    <li id="installLine">To put this on your home screen, open the browser menu and choose Install app (on some phones: Add to Home screen, then Install).</li>
+    <li>It opens without a connection. Entries and receipt pictures made while offline wait on this phone and go to the ledger when the connection is back.</li>
+    <li>Once installed, a screenshot can be sent here from any app: tap Share and pick Expenses.</li>
+  </ul>
+  <div class="btns"><button class="btn sm go" id="installBtn" type="button" hidden>Install this app</button><button class="btn sm" id="reconnectBtn" type="button">Use a new setup link</button><button class="btn sm" id="forgetBtn" type="button">Disconnect this phone</button></div>
+  <p class="foot" id="versionLine"></p>
+</details>
+</div>
+</main>
+<script>
+// ===== Shared ledger core: used by the capture app and by the hub script =====
+var LEDGER_COLS = ['date', 'merchant', 'amount', 'category', 'note', 'who', 'account', 'status', 'source',
+  'inBudget', 'purchaseId', 'purchaseTotal', 'bankId', 'postedDate', 'receipt', 'needsReview',
+  'enteredAt', 'updatedAt', 'rowId'];
+var TEXT_COLS = { merchant: 1, category: 1, note: 1, who: 1, account: 1, status: 1, source: 1, inBudget: 1,
+  purchaseId: 1, bankId: 1, receipt: 1, needsReview: 1, enteredAt: 1, updatedAt: 1, rowId: 1 };
+
+function r2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+
+// "1,062.40" -> 1062.4, "-20.00" -> -20, "($82)" -> -82, "-" -> 0, "" -> null
+function parseMoney(v) {
+  if (v === null || v === undefined) return null;
+  if (typeof v === 'number') return isNaN(v) ? null : v;
+  var s = String(v).trim();
+  if (!s) return null;
+  if (s === '-') return 0;
+  var neg = /^\(.*\)$/.test(s) || /^-/.test(s);
+  var n = parseFloat(s.replace(/[^0-9.]/g, ''));
+  if (isNaN(n)) return null;
+  return neg ? -n : n;
+}
+
+function pad2(n) { return (n < 10 ? '0' : '') + n; }
+function isoFromDate(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+function stampFromDate(d) { return isoFromDate(d) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+
+// Accepts "2026-12-04", "12/4/2026", "12/4/26"; returns "2026-12-04" or "".
+function toIso(v) {
+  var s = String(v === null || v === undefined ? '' : v).trim();
+  var m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s);
+  if (m) return m[1] + '-' + pad2(+m[2]) + '-' + pad2(+m[3]);
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(s);
+  if (m) { var y = +m[3]; if (y < 100) y += 2000; return y + '-' + pad2(+m[1]) + '-' + pad2(+m[2]); }
+  return '';
+}
+function dayNum(iso) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  if (!m) return null;
+  return Math.round(Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000);
+}
+// Days from a to b (b - a). Null when either date is missing.
+function dayDiff(a, b) {
+  var x = dayNum(a), y = dayNum(b);
+  if (x === null || y === null) return null;
+  return y - x;
+}
+
+var MERCHANT_NOISE = { THE: 1, AND: 1, INC: 1, LLC: 1, CO: 1, CORP: 1, STORE: 1, STORES: 1, PURCHASE: 1, DEBIT: 1,
+  CARD: 1, POS: 1, CHECKCARD: 1, PAYMENT: 1, ONLINE: 1, WWW: 1, COM: 1, USA: 1 };
+function merchantTokens(s) {
+  var t = String(s || '').toUpperCase()
+    .replace(/['\u2019]/g, '')
+    .replace(/^(SQ|TST|PAYPAL|PP|SP|DD|CKE)\s*\*\s*/, '')
+    .replace(/[#*]\s*\d+/g, ' ')
+    .replace(/\d{3,}/g, ' ')
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .trim();
+  var out = [], parts = t ? t.split(' ') : [];
+  for (var i = 0; i < parts.length; i++) {
+    if (parts[i].length >= 2 && !MERCHANT_NOISE[parts[i]]) out.push(parts[i]);
+  }
+  return out;
+}
+// 0..1: how alike two merchant strings are ("Walmart" vs "WAL-MART #1234 SPRINGFIELD" -> 1).
+function merchantScore(a, b) {
+  var ta = merchantTokens(a), tb = merchantTokens(b);
+  if (!ta.length || !tb.length) return 0;
+  var sa = ta.join(''), sb = tb.join('');
+  var shorter = sa.length <= sb.length ? sa : sb, longer = sa.length <= sb.length ? sb : sa;
+  if (shorter.length >= 4 && longer.indexOf(shorter) >= 0) return 1;
+  var hit = 0, i, j;
+  for (i = 0; i < ta.length; i++) {
+    for (j = 0; j < tb.length; j++) {
+      var x = ta[i], y = tb[j];
+      if (x === y || (x.length >= 4 && y.length >= 4 && (x.indexOf(y) === 0 || y.indexOf(x) === 0))) { hit++; break; }
+    }
+  }
+  return hit / Math.min(ta.length, tb.length);
+}
+
+// Text that Sheets would otherwise read as a number, date or formula gets a leading apostrophe.
+function safeText(v) {
+  var s = String(v === null || v === undefined ? '' : v);
+  if (!s) return '';
+  if (/^[=+\-@']/.test(s) || /^\d/.test(s)) return "'" + s;
+  return s;
+}
+
+// Sheet values (strings as displayed) -> row object. rowNumber is the 1-based sheet row.
+function rowFromArray(arr, rowNumber) {
+  var o = { row: rowNumber };
+  for (var i = 0; i < LEDGER_COLS.length; i++) {
+    var v = arr && arr[i] !== undefined && arr[i] !== null ? arr[i] : '';
+    o[LEDGER_COLS[i]] = typeof v === 'string' ? v.trim() : v;
+  }
+  o.date = toIso(o.date);
+  o.postedDate = toIso(o.postedDate);
+  o.amount = parseMoney(o.amount);
+  o.purchaseTotal = parseMoney(o.purchaseTotal);
+  return o;
+}
+// Row object -> values for writing (numbers stay numbers, risky text is made safe).
+function rowToArray(o) {
+  var out = [];
+  for (var i = 0; i < LEDGER_COLS.length; i++) {
+    var k = LEDGER_COLS[i], v = o[k];
+    if (k === 'amount' || k === 'purchaseTotal') out.push(v === null || v === undefined || v === '' ? '' : r2(v));
+    else if (k === 'date' || k === 'postedDate') out.push(v || '');
+    else out.push(TEXT_COLS[k] ? safeText(v) : (v === undefined || v === null ? '' : v));
+  }
+  return out;
+}
+function isBlankRow(o) { return !o.date && !o.merchant && (o.amount === null) && !o.rowId; }
+
+// Rows that share a Purchase ID are one purchase split across categories.
+function groupPurchases(rows) {
+  var map = {}, list = [];
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (isBlankRow(r)) continue;
+    var id = r.purchaseId || ('row:' + r.row);
+    var p = map[id];
+    if (!p) {
+      p = map[id] = { id: id, rows: [], sum: 0, date: r.date, merchant: r.merchant, status: r.status,
+        source: r.source, bankId: r.bankId, account: r.account, who: r.who, declared: r.purchaseTotal };
+      list.push(p);
+    }
+    p.rows.push(r);
+    p.sum = r2(p.sum + (r.amount || 0));
+    if (!p.bankId && r.bankId) p.bankId = r.bankId;
+  }
+  for (var j = 0; j < list.length; j++) {
+    var q = list[j];
+    q.total = (q.declared !== null && q.declared !== undefined && q.declared !== '') ? q.declared : q.sum;
+    q.bankOnly = String(q.source || '') === 'Bank feed';
+    q.dining = false;
+    for (var k = 0; k < q.rows.length; k++) if (q.rows[k].category === 'Dining out') q.dining = true;
+  }
+  return list;
+}
+
+// inc: { kind: 'human' | 'bank', date, total, merchant, account, dining }
+// opt: { before, after, tip }
+// Returns candidates, best first: { purchase, mode: 'bank' | 'dup', exact, score, days, ms }
+function findCandidates(inc, purchases, opt) {
+  var before = opt && opt.before !== undefined ? opt.before : 2;
+  var after = opt && opt.after !== undefined ? opt.after : 7;
+  var tip = opt && opt.tip !== undefined ? opt.tip : 0.3;
+  var out = [];
+  for (var i = 0; i < purchases.length; i++) {
+    var p = purchases[i];
+    if (p.total === null || p.total === undefined || inc.total === null || inc.total === undefined) continue;
+    if ((p.total < 0) !== (inc.total < 0)) continue;
+    var mode, bankAmt, humanAmt, bankDate, humanDate, dining;
+    if (inc.kind === 'bank') {
+      if (p.bankId || p.status !== 'Provisional') continue;
+      mode = 'bank'; bankAmt = inc.total; humanAmt = p.total; bankDate = inc.date; humanDate = p.date; dining = p.dining;
+    } else if (p.bankOnly) {
+      mode = 'bank'; bankAmt = p.total; humanAmt = inc.total; bankDate = p.date; humanDate = inc.date; dining = !!inc.dining;
+    } else {
+      mode = 'dup';
+    }
+    if (inc.account && p.account && inc.account !== p.account) continue;
+    var ms = merchantScore(inc.merchant, p.merchant);
+    var d, exact;
+    if (mode === 'dup') {
+      d = dayDiff(inc.date, p.date);
+      exact = Math.abs(Math.abs(inc.total) - Math.abs(p.total)) <= 0.011;
+      if (!exact || d === null || Math.abs(d) > 1) continue;
+      if (ms < 0.34 && inc.merchant && p.merchant) continue;
+    } else {
+      d = dayDiff(humanDate, bankDate);
+      if (d === null || d < -before || d > after) continue;
+      var b = Math.abs(bankAmt), h = Math.abs(humanAmt);
+      exact = Math.abs(b - h) <= 0.011;
+      var tipOk = !exact && bankAmt > 0 && b > h && b <= h * (1 + tip) + 0.005 && (dining || ms >= 0.5);
+      if (!exact && !tipOk) continue;
+    }
+    var score = (exact ? 3 : 1) + 2 * ms + (1 - Math.min(Math.abs(d), 10) / 10) +
+      (inc.account && p.account && inc.account === p.account ? 0.5 : 0);
+    out.push({ purchase: p, mode: mode, exact: exact, score: score, days: d, ms: ms });
+  }
+  out.sort(function (x, y) { return y.score - x.score; });
+  return out;
+}
+
+// 'none' (add new), 'match' (one clear candidate), 'ambiguous' (a person should pick).
+function decide(cands) {
+  if (!cands || !cands.length) return { action: 'none', list: [] };
+  var best = cands[0], second = cands[1];
+  if (!second) return { action: 'match', best: best, list: cands };
+  if (best.exact && best.score - second.score >= 0.75) return { action: 'match', best: best, list: cands };
+  return { action: 'ambiguous', best: best, list: cands };
+}
+
+// items: [{ amount, category }]; extra: tax + tip, spread in proportion; total: what was charged (optional).
+// Returns { parts: [{ category, amount }], sum, gap } where gap = total - sum of the parts.
+function allocate(items, extra, total) {
+  var by = {}, order = [], base = 0, i;
+  for (i = 0; i < items.length; i++) {
+    var c = items[i].category || '', a = Number(items[i].amount) || 0;
+    if (!(c in by)) { by[c] = 0; order.push(c); }
+    by[c] += a; base += a;
+  }
+  var parts = [], sum = 0;
+  extra = Number(extra) || 0;
+  for (i = 0; i < order.length; i++) {
+    var share = base !== 0 ? by[order[i]] / base : 1 / order.length;
+    var amt = r2(by[order[i]] + extra * share);
+    parts.push({ category: order[i], amount: amt });
+    sum = r2(sum + amt);
+  }
+  var target = r2(base + extra);
+  if (parts.length && Math.abs(target - sum) >= 0.005) {
+    var big = 0;
+    for (i = 1; i < parts.length; i++) if (Math.abs(parts[i].amount) > Math.abs(parts[big].amount)) big = i;
+    parts[big].amount = r2(parts[big].amount + (target - sum));
+    sum = target;
+  }
+  var gap = (total === null || total === undefined || total === '') ? 0 : r2(Number(total) - sum);
+  return { parts: parts, sum: sum, gap: gap };
+}
+
+// rules: [{ match, category }]; the first rule whose text appears in the description wins.
+function applyRules(desc, rules) {
+  var d = String(desc || '').toUpperCase();
+  for (var i = 0; i < (rules || []).length; i++) {
+    var m = String(rules[i].match || '').toUpperCase().trim();
+    if (m && d.indexOf(m) >= 0) return rules[i].category || '';
+  }
+  return '';
+}
+
+// Time + a running counter + random tail, so ids made in the same millisecond never collide.
+var ID_SEQ = Math.floor(Math.random() * 1296);
+function newId(prefix) {
+  var t = new Date().getTime().toString(36).toUpperCase();
+  ID_SEQ = (ID_SEQ + 1) % 1296;
+  var s = ID_SEQ.toString(36).toUpperCase();
+  if (s.length < 2) s = '0' + s;
+  var r = Math.floor(Math.random() * 46656).toString(36).toUpperCase();
+  while (r.length < 3) r = '0' + r;
+  return prefix + t + s + r;
+}
+// ===== end shared core =====
+
+</script>
+<script>
+// ===== Shared by the page and the background worker: what is kept on this device, and sending it when there is a connection =====
+var XC = { DB: 'expenses-capture', LOCK: 'expenses-flush', TAG: 'expenses-flush', SEND_MS: 45000, READ_MS: 150000 };
+// Problems with reading pictures that waiting will not fix: the sheet has to be set up first.
+var XC_SETUP = { no_reading_key: 1, reading_key: 1, reading_credit: 1, reading_setup: 1 };
+
+function xcOpen() {
+  return new Promise(function (res, rej) {
+    var r;
+    try { r = indexedDB.open(XC.DB, 1); } catch (e) { rej(e); return; }
+    r.onupgradeneeded = function () {
+      var db = r.result;
+      if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+      if (!db.objectStoreNames.contains('queue')) db.createObjectStore('queue', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('inbox')) db.createObjectStore('inbox', { keyPath: 'id' });
+    };
+    r.onsuccess = function () { var db = r.result; db.onversionchange = function () { db.close(); }; res(db); };
+    r.onerror = function () { rej(r.error || new Error('storage')); };
+    r.onblocked = function () { rej(new Error('storage is busy')); };
+  });
+}
+function xcTx(db, store, mode, fn) {
+  return new Promise(function (res, rej) {
+    var tx, req;
+    try { tx = db.transaction(store, mode); req = fn(tx.objectStore(store)); } catch (e) { rej(e); return; }
+    tx.oncomplete = function () { res(req ? req.result : undefined); };
+    tx.onerror = tx.onabort = function () { rej(tx.error || new Error('storage')); };
+  });
+}
+function xcGet(db, store, key) { return xcTx(db, store, 'readonly', function (s) { return s.get(key); }); }
+function xcAll(db, store) { return xcTx(db, store, 'readonly', function (s) { return s.getAll(); }); }
+function xcPut(db, store, value, key) { return xcTx(db, store, 'readwrite', function (s) { return key === undefined ? s.put(value) : s.put(value, key); }); }
+function xcDel(db, store, key) { return xcTx(db, store, 'readwrite', function (s) { return s.delete(key); }); }
+// Changes one waiting item, if it is still there. fn returns false to leave it as it is.
+function xcUpdate(db, id, fn) {
+  return xcGet(db, 'queue', id).then(function (cur) {
+    if (!cur || fn(cur) === false) return null;
+    return xcPut(db, 'queue', cur);
+  });
+}
+
+function xcFail(kind, message) { var e = new Error(message); e.xc = kind; return e; }
+// One request to the sheet's web address. Fails with .xc = 'net' (not reached, or no answer in time), 'http' or 'shape'.
+function xcPost(conn, body, ms) {
+  var ctl = (typeof AbortController === 'function') ? new AbortController() : null;
+  var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : 0;
+  var send = {}, k;
+  for (k in body) send[k] = body[k];
+  send.key = conn.key;
+  return fetch(conn.url, { method: 'POST', body: JSON.stringify(send), headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow', signal: ctl ? ctl.signal : undefined })
+    .then(function (r) {
+      if (!r.ok) throw xcFail('http', 'The ledger answered with an error (' + r.status + ').');
+      return r.text();
+    })
+    .then(function (t) {
+      var j = null;
+      try { j = JSON.parse(t); } catch (e) { j = null; }
+      if (!j || typeof j !== 'object') throw xcFail('shape', 'The ledger answered with something unexpected.');
+      clearTimeout(timer);
+      return j;
+    })
+    .catch(function (e) {
+      clearTimeout(timer);
+      throw (e && e.xc) ? e : xcFail('net', 'The ledger could not be reached.');
+    });
+}
+function xcB64(blob) {
+  return blob.arrayBuffer().then(function (buf) {
+    var b = new Uint8Array(buf), s = '', step = 0x8000;
+    for (var i = 0; i < b.length; i += step) s += String.fromCharCode.apply(null, b.subarray(i, i + step));
+    return btoa(s);
+  });
+}
+// The day on this device, as YYYY-MM-DD: today, or the day of a moment given in milliseconds.
+function xcToday(ms) {
+  var d = ms ? new Date(ms) : new Date(), p = function (n) { return (n < 10 ? '0' : '') + n; };
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+// Only one pass at a time, whether the page or the background worker starts it.
+function xcLocked(fn) {
+  var nav = (typeof navigator !== 'undefined') ? navigator : null;
+  if (nav && nav.locks && nav.locks.request) return nav.locks.request(XC.LOCK, fn);
+  return Promise.resolve().then(fn);
+}
+
+// An entry that is ready goes to the ledger. Whatever the answer, the item on this device is left in a state a person can act on.
+function xcSend(db, conn, it, out) {
+  it.tries = (it.tries || 0) + 1;
+  return xcPut(db, 'queue', it).then(function () {
+    return xcPost(conn, { action: 'add', entry: it.entry, decision: it.decision || null }, XC.SEND_MS);
+  }).then(function (res) {
+    var msg = String(res.message || '');
+    if (res.ok && (res.result === 'saved' || res.result === 'updated' || res.result === 'already')) {
+      out.sent++; out.done[it.id] = { result: res.result, message: msg };
+      return xcDel(db, 'queue', it.id).then(function () {
+        return res.state ? xcPut(db, 'kv', { at: Date.now(), data: res.state }, 'state') : null;
+      });
+    }
+    if (res.ok && res.result === 'choose') {
+      out.choose++; out.done[it.id] = { result: 'choose', message: msg };
+      return xcUpdate(db, it.id, function (cur) {
+        cur.state = 'choose'; cur.candidates = res.candidates || []; cur.preselect = typeof res.preselect === 'number' ? res.preselect : -1;
+        cur.decision = null; cur.tries = 0; cur.error = ''; cur.hint = msg;
+      });
+    }
+    // Refused before anything was written: it can be sent again, or changed, without any risk of a double entry.
+    if (res.error === 'key' || res.error === 'not_set_up' || res.error === 'busy') {
+      out.stop = res.error === 'busy' ? 'busy' : 'key'; out.message = msg;
+      return xcUpdate(db, it.id, function (cur) { cur.tries = Math.max(0, (cur.tries || 1) - 1); });
+    }
+    if (res.error === 'server') { out.stop = 'server'; out.message = msg; return null; }
+    out.failed++; out.done[it.id] = { result: 'failed', message: msg };
+    return xcUpdate(db, it.id, function (cur) { cur.state = 'failed'; cur.error = msg || 'The ledger did not accept this entry.'; cur.tries = 0; });
+  }, function (e) { out.stop = (e && e.xc) || 'net'; out.message = (e && e.message) || ''; });
+}
+// A picture that is waiting gets read. Returns true when no more pictures should be tried in this pass.
+function xcRead(db, conn, it, out) {
+  var blobs = it.blobs || [];
+  if (!blobs.length) {
+    out.failed++; out.done[it.id] = { result: 'failed', message: '' };
+    return xcUpdate(db, it.id, function (cur) { cur.state = 'failed'; cur.error = 'The picture is no longer on this device. Enter it by hand.'; }).then(function () { return false; });
+  }
+  return Promise.all(blobs.map(function (b) {
+    return xcB64(b).then(function (d) { return { type: b.type || 'image/jpeg', data: d }; });
+  })).then(function (imgs) {
+    return xcPost(conn, { action: 'scan', images: imgs, pictures: it.pics || 1, today: xcToday(it.created) }, XC.READ_MS);
+  }).then(function (res) {
+    var msg = String(res.message || '');
+    if (res.ok && res.receipt) {
+      out.read++; out.done[it.id] = { result: 'read', message: '' };
+      return xcGet(db, 'kv', 'who').then(function (who) {
+        return xcUpdate(db, it.id, function (cur) {
+          if (cur.state !== 'read') return false;
+          var r = res.receipt;
+          cur.draft = { kind: 'receipt', merchant: String(r.merchant || ''), date: String(r.date || xcToday(cur.created)), total: Number(r.total) || 0, extra: Number(r.extra) || 0,
+            items: r.items || [], account: String(r.account || ''), who: who || '', note: '', cash: false };
+          cur.state = 'check'; cur.error = '';
+        });
+      }).then(function () { return false; });
+    }
+    if (res.error === 'key' || res.error === 'not_set_up') { out.stop = 'key'; out.message = msg; return true; }
+    if (res.error === 'busy' || res.error === 'server' || XC_SETUP[res.error]) {
+      out.photoNote = msg || 'Receipts cannot be read right now.'; out.photoKind = res.error;
+      return xcUpdate(db, it.id, function (cur) {
+        if (XC_SETUP[res.error]) { cur.error = msg; return; }
+        // A picture is not sent over and over: after three tries that got no answer it is left for the person.
+        cur.reads = (cur.reads || 0) + 1; cur.error = '';
+        if (cur.reads >= 3 && cur.state === 'read') { cur.state = 'failed'; cur.error = 'This picture could not be read after three tries. Try again later, or enter it by hand.'; out.failed++; }
+      }).then(function () { return true; });
+    }
+    out.failed++; out.done[it.id] = { result: 'failed', message: msg };
+    return xcUpdate(db, it.id, function (cur) {
+      if (cur.state !== 'read') return false;
+      cur.state = 'failed'; cur.error = msg || 'That could not be read as a receipt.';
+    }).then(function () { return false; });
+  }, function (e) { out.stop = (e && e.xc) || 'net'; out.message = (e && e.message) || ''; return true; });
+}
+// One pass over what is waiting: entries first (quick), then pictures (slow).
+// Returns { sent, read, choose, failed, left, stop, message, photoNote, photoKind, done: { id: { result, message } } }.
+function xcFlush(db, onStep) {
+  var out = { sent: 0, read: 0, choose: 0, failed: 0, left: 0, stop: '', message: '', photoNote: '', photoKind: '', done: {} };
+  var conn = null;
+  function step() { if (onStep) { try { onStep(); } catch (e) {} } }
+  function pass(ids, i, state) {
+    if (i >= ids.length || out.stop) return Promise.resolve();
+    return xcGet(db, 'queue', ids[i]).then(function (it) {
+      if (!it || it.state !== state) return false;
+      return state === 'send' ? xcSend(db, conn, it, out) : xcRead(db, conn, it, out);
+    }).then(function (stopPhotos) {
+      step();
+      if (state === 'read' && stopPhotos === true) return null;
+      return pass(ids, i + 1, state);
+    });
+  }
+  return xcGet(db, 'kv', 'conn').then(function (c) {
+    conn = c;
+    if (!conn || !conn.url || !conn.key) { out.stop = 'setup'; return null; }
+    return xcAll(db, 'queue').then(function (items) {
+      items.sort(function (a, b) { return (a.created || 0) - (b.created || 0); });
+      var ids = items.map(function (x) { return x.id; });
+      return pass(ids, 0, 'send').then(function () { return pass(ids, 0, 'read'); });
+    });
+  }).then(function () { return xcAll(db, 'queue'); }).then(function (items) {
+    for (var i = 0; i < items.length; i++) if (items[i].state === 'send' || items[i].state === 'read') out.left++;
+    return out;
+  });
+}
+// What one pass did, in a sentence or two for the person. Empty when nothing happened.
+function xcSummary(out) {
+  var got = [];
+  if (out.sent) got.push(out.sent === 1 ? '1 entry from this phone went to the ledger.' : out.sent + ' entries from this phone went to the ledger.');
+  if (out.read) got.push(out.read === 1 ? '1 receipt was read and is ready to check.' : out.read + ' receipts were read and are ready to check.');
+  if (out.choose) got.push(out.choose === 1 ? '1 entry needs your choice below.' : out.choose + ' entries need your choice below.');
+  if (out.failed) got.push(out.failed === 1 ? '1 could not be saved or read: see below.' : out.failed + ' could not be saved or read: see below.');
+  return got.join(' ');
+}
+// ===== end of the shared part =====
+
+</script>
+<script>
+(function(){
+'use strict';
+var VERSION='1.0-20bb51a2', WAITED={};
+var st={db:null,conn:null,state:null,stateAt:0,who:'',queue:[],draft:null,editing:'',busy:false,flushing:false,again:false,flushWait:null,
+  link:'',linkMsg:'',loading:false,install:null,thumbs:{},fails:0,retryTimer:0,confirm:'',confirmTimer:0,reconnect:false,update:false};
+function $(id){return document.getElementById(id);}
+function h(tag,attrs,kids){
+  var e=document.createElement(tag),k;
+  if(attrs){for(k in attrs){var v=attrs[k]; if(v===null||v===undefined||v===false) continue;
+    if(k==='text') e.textContent=v; else if(k==='class') e.className=v;
+    else if(k.slice(0,2)==='on') e.addEventListener(k.slice(2),v);
+    else if(k==='value') e.value=v; else if(k==='checked') e.checked=!!v; else if(k==='disabled') e.disabled=!!v;
+    else e.setAttribute(k,v===true?'':String(v));}}
+  (kids||[]).forEach(function(c){ if(c===null||c===undefined||c===false) return; e.appendChild(typeof c==='string'?document.createTextNode(c):c); });
+  return e;
+}
+function money(n){var v=Number(n)||0; return (v<0?'-':'')+'$'+Math.abs(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});}
+function money0(n){var v=Number(n)||0; return (v<0?'-':'')+'$'+Math.abs(Math.round(v)).toLocaleString('en-US');}
+var MON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function prettyDate(iso){var m=/^(\d{4})-(\d{2})-(\d{2})/.exec(iso||''); return m?MON[+m[2]-1]+' '+(+m[3]):'';}
+function today(){return isoFromDate(new Date());}
+function when(ms){ var d=new Date(ms), t=d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}); return d.toDateString()===new Date().toDateString()?t:MON[d.getMonth()]+' '+d.getDate()+', '+t; }
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
+function clone(o){return JSON.parse(JSON.stringify(o));}
+function online(){return navigator.onLine!==false;}
+function cats(){return st.state&&st.state.cats?st.state.cats:[];}
+function accounts(){return st.state&&st.state.accounts?st.state.accounts:[];}
+function people(){return st.state&&st.state.people?st.state.people:[];}
+
+/* ---------- messages ---------- */
+function note(text,kind,actionLabel,action){
+  var n=$('notice'); n.textContent=''; n.className='notice'+(kind?' '+kind:''); n.hidden=!text; if(!text) return;
+  n.appendChild(document.createTextNode(text));
+  if(actionLabel){ n.appendChild(h('button',{class:'btn sm',type:'button',text:actionLabel,onclick:action})); }
+}
+function fatal(text){ $('conn').setAttribute('data-s','bad'); $('connText').textContent='Not working'; $('welcome').hidden=true; $('app').hidden=false; note(text,'bad'); }
+
+/* ---------- what is kept on this device ---------- */
+async function loadQueue(){
+  var all=await xcAll(st.db,'queue');
+  all.sort(function(a,b){return (b.created||0)-(a.created||0);});
+  st.queue=all;
+}
+async function takeState(data){ st.state=data; st.stateAt=Date.now(); await xcPut(st.db,'kv',{at:st.stateAt,data:data},'state'); }
+async function reloadState(){ var c=await xcGet(st.db,'kv','state'); if(c&&c.data&&c.at>=st.stateAt){ st.state=c.data; st.stateAt=c.at; } }
+
+/* ---------- the connection to the sheet ---------- */
+// The setup link carries the sheet's web address and its key after the # sign, which is never sent to this site.
+function parseSetup(text){
+  var t=String(text||'').replace(/\s+/g,''), k=/[#&?]k=([A-Za-z0-9_-]{16,64})(?:&|$)/.exec(t), u=/[#&?]u=([^&#]+)/.exec(t);
+  if(!k||!u) return null;
+  var url=''; try{ url=decodeURIComponent(u[1]); }catch(e){ return null; }
+  if(!/^https:\/\/script\.google\.com\/[A-Za-z0-9_.\-\/]+\/exec$/.test(url)&&!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/[A-Za-z0-9_.\-\/]*$/.test(url)) return null;
+  return {url:url,key:k[1]};
+}
+function takeSetupFromAddress(){
+  if(!/[#&]k=/.test(location.hash)) return null;
+  var text=location.href, setup=parseSetup(location.hash);
+  try{ history.replaceState(null,'',location.pathname+location.search); }catch(e){}
+  return {setup:setup,text:text};
+}
+function setupError(text){ var e=$('setupErr'); e.textContent=text||''; e.hidden=!text; }
+function showWelcome(reconnect){
+  st.reconnect=!!reconnect;
+  $('welcomeTitle').textContent=reconnect?'Use a new setup link':'Connect this phone to your ledger';
+  $('setupCancel').hidden=!reconnect; setupError('');
+  render();
+  if(reconnect&&$('welcome').scrollIntoView) $('welcome').scrollIntoView({block:'nearest'});
+}
+async function connectWith(setup){
+  if(st.busy) return false;
+  st.busy=true; setupError(''); $('setupGo').disabled=true; $('setupGo').textContent='Connecting';
+  var okay=false;
+  try{
+    var res=await xcPost(setup,{action:'load'},30000);
+    if(res.ok&&res.state){
+      st.conn={url:setup.url,key:setup.key}; await xcPut(st.db,'kv',st.conn,'conn');
+      await takeState(res.state); st.link='ok'; st.reconnect=false; $('setupText').value=''; okay=true;
+    }else setupError(res.message||'The sheet did not accept that link. Get a fresh one from the sheet: Ledger hub, then Phone app: set up.');
+  }catch(e){
+    setupError(e.xc==='net'
+      ? (online()?'The sheet could not be reached. Check that the web app in the sheet is deployed with "Who has access: Anyone", then try again.':'There is no connection right now. Connect to the internet and try again.')
+      : (e.message||'That did not work.')+' Check the web app deployment in the sheet, then try again.');
+  }
+  st.busy=false; $('setupGo').disabled=false; $('setupGo').textContent='Connect';
+  render();
+  if(okay){ note('This phone is connected to your ledger.','good'); flush(); }
+  return okay;
+}
+// A link that points this phone at a different sheet than the one it uses now is only followed after a yes.
+function offerSwitch(setup){
+  showWork([h('h2',{text:'Connect to a different ledger?'}),
+    h('p',{text:'That setup link has a different web address than the one this phone uses now. Switch only if the link came from your own sheet.'}),
+    h('div',{class:'btns'},[h('button',{class:'btn go',type:'button',id:'switchYes',text:'Switch',onclick:function(){ hideWork(); showWelcome(true); connectWith(setup); }}),
+      h('button',{class:'btn',type:'button',id:'switchNo',text:'Keep the current one',onclick:hideWork})])]);
+}
+// A setup link that was opened on this phone: from.setup is what it holds, or nothing if it is cut short.
+async function useSetup(from){
+  var setup=from.setup;
+  if(!setup){
+    if(!st.conn) setupError('That setup link is not complete. Copy the whole link from the sheet.');
+    else { note('That setup link is not complete. Copy the whole link from the sheet.','bad'); refresh(); }
+    return;
+  }
+  if(st.conn&&st.conn.url!==setup.url){ refresh(); offerSwitch(setup); return; }
+  // The link stays in the box, so Connect can be pressed again if the first try does not get through.
+  if(st.conn) showWelcome(true);
+  $('setupText').value=from.text;
+  if(!(await connectWith(setup))&&st.conn) refresh();
+}
+async function refresh(){
+  if(!st.conn||st.loading) return;
+  if(!online()){ renderConn(); return; }
+  st.loading=true; renderConn();
+  try{
+    var res=await xcPost(st.conn,{action:'load'},30000);
+    if(res.ok&&res.state){ await takeState(res.state); st.link='ok'; st.linkMsg=''; }
+    else if(res.error==='key'||res.error==='not_set_up'){ st.link='key'; st.linkMsg=res.message||''; }
+    else { st.link='bad'; st.linkMsg=res.message||''; }
+  }catch(e){ st.link='bad'; st.linkMsg=e.message||''; }
+  st.loading=false; render();
+  if(st.link==='key') keyNote();
+  flush();
+}
+function keyNote(){ note((st.linkMsg||'The sheet did not accept this phone\'s key.')+' What is on this phone is kept.','bad','Use a new setup link',function(){ showWelcome(true); }); }
+
+/* ---------- drawing ---------- */
+function render(){
+  var setUp=!!st.conn;
+  $('welcome').hidden=setUp&&!st.reconnect;
+  $('app').hidden=!setUp;
+  renderConn(); if(!setUp) return;
+  renderMonth(); renderTiles(); renderQueue(); renderRecent(); renderFoot();
+}
+function renderConn(){
+  var s='wait', t='Not connected yet';
+  if(st.conn){
+    if(!online()){ s='off'; t='Offline: saving on this phone'; }
+    else if(st.loading&&st.link!=='ok'){ s='wait'; t='Connecting to your ledger'; }
+    else if(st.link==='ok'){ s='ok'; t='Connected to your ledger'; }
+    else if(st.link==='key'){ s='bad'; t='Key not accepted'; }
+    else if(st.link==='bad'){ s='bad'; t='Ledger not reached'; }
+    else { s='wait'; t='Connecting to your ledger'; }
+  }
+  $('conn').setAttribute('data-s',s); $('connText').textContent=t;
+}
+function renderMonth(){
+  var info=st.state&&st.state.month, f=$('monthFlags'); f.textContent='';
+  if(!info){ $('monthSub').textContent=online()?'Waiting for the ledger':'Shown after the first connection'; return; }
+  $('monthLabel').textContent=info.month?info.month+' so far':'This month';
+  $('monthSpent').textContent=money0(info.spent);
+  var wrap=$('monthBarWrap'), bar=$('monthBar'), stale=(!online()||st.link!=='ok'||Date.now()-st.stateAt>900000)&&st.stateAt?' As of '+when(st.stateAt)+'.':'';
+  if(info.budget>0){ $('monthSub').textContent='spent of a '+money0(info.budget)+' budget, '+money0(Math.abs(info.budget-info.spent))+(info.budget>=info.spent?' left.':' over.')+stale;
+    wrap.hidden=false; bar.style.width=Math.min(100,Math.round(100*info.spent/info.budget))+'%'; bar.className=info.spent>info.budget?'over':''; }
+  else { $('monthSub').textContent='spent. No budgets are set yet: add them on the Categories tab of the sheet.'+stale; wrap.hidden=true; }
+  (info.flags||[]).slice(0,8).forEach(function(x){ f.appendChild(h('span',{class:'pill '+(x.status==='Over'?'over':'near'),text:x.name+': '+String(x.status).toLowerCase()})); });
+  var mine=st.queue.length;
+  if(mine) f.appendChild(h('span',{class:'pill pend',text:mine+' on this phone, not in the ledger yet'}));
+  if(st.state.waiting) f.appendChild(h('span',{class:'pill prov',text:st.state.waiting+' waiting for the bank'}));
+  if(st.state.review) f.appendChild(h('span',{class:'pill near',text:st.state.review+' to review in the sheet'}));
+}
+function renderTiles(){
+  var ready=cats().length>0;
+  ['cam','file'].forEach(function(k){ $(k+'Input').disabled=!ready; $(k+'Label').setAttribute('aria-disabled',ready?'false':'true'); });
+  $('quickBtn').disabled=!ready;
+  var off=st.state&&st.state.photos===false;
+  $('camHint').textContent=!ready?'After the first connection':(off?'Reading is not set up in the sheet yet':(online()?'Opens the camera':'Read when you are back online'));
+  $('fileHint').textContent=!ready?'After the first connection':'Or any saved picture of a receipt';
+}
+function renderRecent(){
+  var box=$('recent'), list=st.state&&st.state.recent?st.state.recent:null; box.textContent='';
+  if(!list){ box.appendChild(h('div',{class:'empty',text:'Nothing loaded yet.'})); return; }
+  if(!list.length){ box.appendChild(h('div',{class:'empty',text:'The ledger is empty. Photograph a receipt or add a quick entry to start it.'})); return; }
+  list.forEach(function(p){
+    var c=p.cats||[], detail=prettyDate(p.date)+(c.length?' · '+(c.length>2?c.length+' categories':c.join(', ')):' · no category yet')+(p.who?' · '+p.who:'');
+    var cls=p.status==='Provisional'?'prov':(p.status==='Pending'?'pend':'post');
+    var label=p.status==='Provisional'?'Waiting for bank':(p.status||'Entered');
+    box.appendChild(h('div',{class:'ent'},[
+      h('div',{class:'m',text:p.merchant||'(no merchant)'}), h('div',{class:'a num',text:money(p.total)}),
+      h('div',{class:'d',text:detail}), h('div',{class:'s'},[h('span',{class:'pill '+cls,text:label})])]));
+  });
+}
+function renderFoot(){
+  var el=$('feedLine'), f=st.state&&st.state.feed?st.state.feed:{}, s=f.status||'', l=f.last||'';
+  if(!s&&!l) el.hidden=true;
+  else { el.hidden=false; el.className='foot'+(s&&s!=='OK'?' warn':''); el.textContent='Bank feed: '+(s||'no result yet')+(l?'. Last good update '+l+'.':''); }
+  var a=$('sheetLink'), url=st.state&&st.state.sheetUrl;
+  if(url&&/^https:\/\/docs\.google\.com\//.test(url)) a.setAttribute('href',url); else a.removeAttribute('href');
+  $('versionLine').textContent='';
+  $('versionLine').appendChild(document.createTextNode('Version '+VERSION+'.'));
+  if(st.update) $('versionLine').appendChild(h('button',{class:'link',type:'button',id:'reloadBtn',text:' A newer version is ready: reload',onclick:function(){ location.reload(); }}));
+  var standalone=false; try{ standalone=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true; }catch(e){}
+  $('installLine').hidden=standalone; $('installBtn').hidden=standalone||!st.install;
+}
+var Q_LABEL={read:'Waiting to be read',check:'Ready to check',send:'Waiting to send',choose:'Needs your choice',failed:'Not saved',hold:'Open above'};
+function renderQueue(){
+  var box=$('queue'), keep={}; box.textContent='';
+  $('queueBox').hidden=!st.queue.length;
+  var sendable=0;
+  st.queue.forEach(function(it){
+    var d=it.draft, working=st.flushing&&online(), open=st.editing===it.id;
+    if(it.state==='send'||it.state==='read') sendable++;
+    var title=d&&d.merchant?d.merchant:(it.kind==='receipt'?'Receipt picture':'Quick entry');
+    var label=open?'Open above':(it.state==='read'&&working?'Being read':(it.state==='send'&&working?'Sending':(it.state==='failed'&&!d?'Could not be read':Q_LABEL[it.state]||'')));
+    var sub=prettyDate(d&&d.date?d.date:isoFromDate(new Date(it.created||Date.now())))+' · '+label;
+    var thumb;
+    if(it.blobs&&it.blobs[0]){ var u=st.thumbs[it.id]||''; if(!u){ try{ u=URL.createObjectURL(it.blobs[0]); }catch(e){ u=''; } } if(u) keep[it.id]=u;
+      thumb=u?h('img',{class:'th',src:u,alt:''}):h('div',{class:'th none',text:'R'}); }
+    else thumb=h('div',{class:'th none','aria-hidden':'true',text:it.kind==='receipt'?'R':'Q'});
+    var acts=[];
+    if(!open){
+      if(it.state==='check') acts.push(qBtn('Check it',function(){ openItem(it.id); },true));
+      if(it.state==='choose') acts.push(qBtn('Choose',function(){ openItem(it.id); },true));
+      if(it.state==='failed'&&d) acts.push(qBtn('Fix it',function(){ openItem(it.id); },true));
+      if(it.state==='failed'&&!d){ if(it.blobs&&it.blobs.length) acts.push(qBtn('Try again',function(){ retryItem(it.id); },true)); acts.push(qBtn('Enter by hand',function(){ byHand(it.id); })); }
+      if(it.state==='send'&&!it.tries) acts.push(qBtn('Change',function(){ openItem(it.id); }));
+      if(it.state!=='hold') acts.push(qBtn(st.confirm===it.id?'Tap again to discard':'Discard',function(){ discardItem(it.id); }));
+    }
+    var kids=[thumb,h('div',{class:'m',text:title}),h('div',{class:'a num',text:d&&d.total?money(d.total):''}),h('div',{class:'d',text:sub})];
+    var why=it.state==='failed'?it.error:(it.state==='read'&&it.error?it.error:(it.state==='send'&&it.tries&&!working?'Sent, but no answer came back. It will be tried again and will not be entered twice.':''));
+    if(why) kids.push(h('div',{class:'d err',text:why}));
+    if(acts.length) kids.push(h('div',{class:'do'},acts));
+    box.appendChild(h('div',{class:'wait','data-id':it.id,'data-state':it.state},kids));
+  });
+  // The small pictures are made once for as long as their item is in the list.
+  for(var gone in st.thumbs) if(!keep[gone]){ try{ URL.revokeObjectURL(st.thumbs[gone]); }catch(e){} }
+  st.thumbs=keep;
+  $('sendBtn').hidden=!sendable; $('sendBtn').disabled=st.flushing; $('sendBtn').textContent=st.flushing&&online()?'Sending':'Send now';
+}
+function qBtn(text,fn,main){ return h('button',{class:'btn sm'+(main?' go':''),type:'button',text:text,onclick:fn}); }
+
+/* ---------- form pieces ---------- */
+function field(label,control){ return h('label',{class:'f'},[label,control]); }
+function catSelect(id,value,allowBlank){
+  var s=h('select',{id:id}); if(allowBlank) s.appendChild(h('option',{value:'',text:'Choose a category'}));
+  cats().forEach(function(c){ s.appendChild(h('option',{value:c.name,text:c.name})); });
+  if(value&&!cats().some(function(c){return c.name===value;})) value='';
+  s.value=value||''; return s;
+}
+function acctSelect(id,value){
+  var s=h('select',{id:id}); s.appendChild(h('option',{value:'',text:'Not sure (the bank will tell)'}));
+  accounts().forEach(function(a){ if(a.name==='Cash') return; s.appendChild(h('option',{value:a.name,text:a.name+(a.last4?' ('+a.last4+')':'')})); });
+  s.value=(value&&accounts().some(function(a){return a.name===value&&a.name!=='Cash';}))?value:''; return s;
+}
+function whoSelect(id,value){
+  var s=h('select',{id:id}); s.appendChild(h('option',{value:'',text:'No one in particular'}));
+  people().forEach(function(p){ s.appendChild(h('option',{value:p,text:p})); });
+  s.value=(value&&people().indexOf(value)>=0)?value:''; return s;
+}
+function showWork(nodes){ var w=$('work'); w.textContent=''; nodes.forEach(function(n){ if(n) w.appendChild(n); }); w.hidden=false; if(w.scrollIntoView) w.scrollIntoView({block:'nearest'}); }
+function hideWork(){ $('work').hidden=true; $('work').textContent=''; st.draft=null; }
+function busy(text){ showWork([h('div',{class:'spin',text:text})]); }
+// True while the panel still shows the "working" line this code put there (the person has not opened something else).
+function spinning(){ return !$('work').hidden&&!!$('work').querySelector('.spin'); }
+function endSpin(){ if(spinning()) hideWork(); }
+// Leaves the form. Something that came from the list below goes back to it unchanged.
+async function closeWork(){
+  var id=st.editing; st.editing=''; hideWork();
+  if(id){ await xcUpdate(st.db,id,function(cur){ if(cur.state!=='hold') return false; cur.state='send'; }); await loadQueue(); render(); if(online()) flush(); }
+}
+function formButtons(saveId){
+  var kept=!!st.editing;
+  return h('div',{class:'btns'},[h('button',{class:'btn go',type:'button',id:saveId,text:'Save to ledger',onclick:saveDraft}),
+    h('button',{class:'btn',type:'button',id:'formClose',text:kept?'Later':'Discard',onclick:closeWork})]);
+}
+
+/* ---------- receipt ---------- */
+// A long receipt is cut into overlapping pieces so the small print stays readable.
+async function tiles(file,maxCount){
+  try{
+    var bmp=await createImageBitmap(file), w=bmp.width, hgt=bmp.height;
+    var n=Math.min(maxCount||1, hgt/w>4?3:(hgt/w>2.2?2:1)), out=[], step=hgt/n, lap=n>1?hgt*0.04:0;
+    for(var i=0;i<n;i++){
+      var top=Math.max(0,Math.round(i*step-lap)), bottom=Math.min(hgt,Math.round((i+1)*step+lap)), th=bottom-top;
+      var sc=Math.min(1,1568/Math.max(w,th)), c=document.createElement('canvas');
+      c.width=Math.max(1,Math.round(w*sc)); c.height=Math.max(1,Math.round(th*sc));
+      c.getContext('2d').drawImage(bmp,0,top,w,th,0,0,c.width,c.height);
+      var blob=await new Promise(function(res){ c.toBlob(res,'image/jpeg',0.88); });
+      if(!blob) return plain(file);
+      out.push(blob);
+    }
+    if(bmp.close) bmp.close();
+    return out;
+  }catch(e){ return plain(file); }
+}
+// A picture this browser could not redraw is sent as it is only when it is in a format that can be read.
+function plain(file){ return (/^image\/(jpeg|png|webp|gif)$/i.test(file.type||'')&&file.size<5000000)?[file]:[]; }
+function isPicture(f){ return !!f&&(/^image\//i.test(f.type||'')||/\.(jpe?g|png|webp|gif|heic|heif|bmp)$/i.test(f.name||'')); }
+async function onScan(list){
+  var files=[], i; for(i=0;i<(list?list.length:0);i++) if(list[i]) files.push(list[i]);
+  if(!files.length||st.busy) return;
+  if(!st.conn||!cats().length){ note('Connect this phone to your ledger first.','bad'); return; }
+  var pics=files.filter(isPicture);
+  if(!pics.length){ note('That file is not a picture. Take a screenshot of it, or photograph it, and send that instead.','bad'); return; }
+  var aside=pics.length>3?'Only the first 3 pictures were kept.':(pics.length<files.length?'Files that are not pictures were skipped.':'');
+  pics=pics.slice(0,3);
+  if(st.editing||st.draft) await closeWork();
+  st.busy=true; note(''); busy(pics.length>1?'Getting '+pics.length+' pictures ready':'Getting the picture ready');
+  var id='';
+  try{
+    var imgs=[];
+    if(pics.length===1) imgs=await tiles(pics[0],3);
+    else for(i=0;i<pics.length;i++) imgs=imgs.concat(await tiles(pics[i],1));
+    if(!imgs.length){ hideWork(); note('That picture could not be opened on this phone. Take it again, or take a screenshot of it and upload the screenshot.','bad'); st.busy=false; return; }
+    id=newId('E');
+    await xcPut(st.db,'queue',{id:id,created:Date.now(),kind:'receipt',state:'read',blobs:imgs,pics:pics.length,tries:0,error:''});
+    await loadQueue(); render();
+  }catch(e){ hideWork(); note('The picture could not be kept on this phone ('+String((e&&e.message)||e).slice(0,100)+').','bad'); st.busy=false; return; }
+  st.busy=false;
+  await readNow(id);
+  if(aside&&$('notice').hidden) note(aside);
+}
+// Waits for a picture to be read, then opens it for checking. Without a connection it stays in the list.
+async function readNow(id){
+  if(!online()){ endSpin(); note('Kept on this phone. It will be read when you are back online, then you can check it.','good'); requestSync(); return; }
+  busy('Reading the receipt');
+  var out=await raceFlush(75000), it=await xcGet(st.db,'queue',id);
+  if(!it){ endSpin(); return; }
+  if(it.state==='check'){
+    if(spinning()) await openItem(id); else note('The receipt was read. It is ready to check under "On this phone".','good');
+    return;
+  }
+  endSpin();
+  if(it.state==='failed'){ note(it.error||'That could not be read as a receipt.','bad'); return; }
+  if(out===WAITED){ note('Still being read. It will show under "On this phone" when it is ready to check.'); return; }
+  if(out&&out.stop==='key') return;
+  if(out&&out.photoNote){ note(out.photoNote+(XC_SETUP[out.photoKind]?' The picture is kept on this phone until then.':''),'bad'); return; }
+  note('Kept on this phone. It will be read when the connection is back.','good'); requestSync();
+}
+function receiptParts(){ var d=st.draft; return allocate(d.items,d.extra,d.total); }
+function fillSummary(){
+  var box=$('rcSum'); if(!box) return; box.textContent='';
+  var a=receiptParts();
+  a.parts.forEach(function(p){ box.appendChild(h('div',{},[h('span',{text:p.category||'No category yet'}),h('span',{class:'num',text:money(p.amount)})])); });
+  box.appendChild(h('div',{class:'tot'},[h('span',{text:'Charged'}),h('span',{class:'num',text:money(st.draft.total)})]));
+  if(Math.abs(a.gap)>=0.01){ box.appendChild(h('span',{class:'gap',text:'The lines add up to '+money(a.sum)+'. The '+money(Math.abs(a.gap))+' difference will go to the largest category so the total matches what was charged.'})); }
+}
+function renderReceipt(){
+  var d=st.draft;
+  var merchant=h('input',{id:'rcMerchant',type:'text',value:d.merchant,oninput:function(){d.merchant=this.value;}});
+  var date=h('input',{id:'rcDate',type:'date',value:d.date,oninput:function(){d.date=this.value;}});
+  var total=h('input',{id:'rcTotal',type:'text',inputmode:'decimal',class:'num',value:(Number(d.total)||0).toFixed(2),oninput:function(){d.total=r2(parseMoney(this.value)||0);fillSummary();}});
+  var extra=h('input',{id:'rcExtra',type:'text',inputmode:'decimal',class:'num',value:(Number(d.extra)||0).toFixed(2),oninput:function(){d.extra=r2(parseMoney(this.value)||0);fillSummary();}});
+  var slip=h('div',{class:'slip'});
+  d.items.forEach(function(it,i){
+    var amt=h('input',{id:'rcAmt'+i,type:'text',inputmode:'decimal','aria-label':'Amount for '+it.name,value:(Number(it.amount)||0).toFixed(2),oninput:function(){it.amount=r2(parseMoney(this.value)||0);fillSummary();}});
+    var sel=catSelect('rcCat'+i,it.category,true); sel.setAttribute('aria-label','Category for '+it.name); sel.addEventListener('change',function(){it.category=this.value;fillSummary();}); it.category=sel.value;
+    slip.appendChild(h('div',{class:'item'},[h('span',{class:'nm',text:it.name}),amt,sel]));
+  });
+  var acct=acctSelect('rcAcct',d.account); acct.addEventListener('change',function(){d.account=this.value;}); d.account=acct.value;
+  var who=whoSelect('rcWho',d.who); who.addEventListener('change',function(){d.who=this.value;}); d.who=who.value;
+  var nt=h('input',{id:'rcNote',type:'text',value:d.note,placeholder:'Optional',oninput:function(){d.note=this.value;}});
+  var cash=h('input',{id:'rcCash',type:'checkbox',checked:d.cash,onchange:function(){d.cash=this.checked;}});
+  showWork([
+    h('h2',{text:'Check the receipt'}),
+    h('div',{class:'row'},[field('Store',merchant),field('Date',date)]),
+    h('div',{class:'row'},[field('Total charged',total),field('Tax, tip and fees',extra)]),
+    slip,
+    h('div',{class:'sum',id:'rcSum'}),
+    h('div',{class:'row wide'},[field('Paid with',acct),field('Who',who)]),
+    field('Note',nt),
+    h('label',{class:'check'},[cash,'Paid in cash']),
+    formButtons('rcSave')
+  ]);
+  fillSummary();
+}
+
+/* ---------- quick entry ---------- */
+function renderQuick(pref){
+  var d=st.draft={kind:'quick',merchant:'',date:today(),total:0,category:'',account:'',who:st.who,note:'',cash:false};
+  if(pref){ ['merchant','date','total','category','account','who','note','cash'].forEach(function(k){ if(pref[k]!==undefined) d[k]=pref[k]; }); }
+  var say=h('textarea',{id:'qSay',placeholder:'Example: 250 dollar check to the fence guy yesterday, home maintenance'});
+  var fill=h('button',{class:'btn',type:'button',id:'qFill',text:'Fill in the form',onclick:function(){ parseQuick(say.value); }});
+  var amount=h('input',{id:'qAmount',type:'text',inputmode:'decimal',class:'num',placeholder:'0.00',value:d.total?(Number(d.total)||0).toFixed(2):'',oninput:function(){d.total=r2(parseMoney(this.value)||0);}});
+  var merchant=h('input',{id:'qMerchant',type:'text',value:d.merchant,placeholder:'Store or person paid',oninput:function(){d.merchant=this.value;}});
+  var cat=catSelect('qCat',d.category,true); cat.addEventListener('change',function(){d.category=this.value;}); d.category=cat.value;
+  var date=h('input',{id:'qDate',type:'date',value:d.date,oninput:function(){d.date=this.value;}});
+  var acct=acctSelect('qAcct',d.account); acct.addEventListener('change',function(){d.account=this.value;}); d.account=acct.value;
+  var who=whoSelect('qWho',d.who); who.addEventListener('change',function(){d.who=this.value;}); d.who=who.value;
+  var nt=h('input',{id:'qNote',type:'text',value:d.note,placeholder:'What it was for',oninput:function(){d.note=this.value;}});
+  var cash=h('input',{id:'qCash',type:'checkbox',checked:d.cash,onchange:function(){d.cash=this.checked;}});
+  var smart=online()&&!(st.state&&st.state.photos===false);
+  showWork([
+    h('h2',{text:'Quick entry'}),
+    smart?field('Type it in a sentence (or use the microphone on your keyboard), then fill in the form',say):null,
+    smart?h('div',{class:'btns'},[fill]):null,
+    h('div',{class:'row'},[field('Amount',amount),field('Date',date)]),
+    field('Paid to',merchant),
+    h('div',{class:'row wide'},[field('Category',cat),field('Paid with',acct)]),
+    h('div',{class:'row wide'},[field('Who',who),field('Note',nt)]),
+    h('label',{class:'check'},[cash,'Paid in cash']),
+    formButtons('qSave')
+  ]);
+}
+async function parseQuick(text){
+  text=String(text||'').trim(); if(!text){ note('Type something first.','bad'); return; }
+  if(!online()){ note('That needs a connection. Fill in the fields by hand for now.','bad'); return; }
+  var btn=$('qFill'); if(btn){ btn.disabled=true; btn.textContent='Working'; }
+  try{
+    var now=new Date(), wd=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][now.getDay()];
+    var res=await xcPost(st.conn,{action:'parse',text:text.slice(0,600),today:today(),weekday:wd},40000);
+    if(res.ok&&res.fields){
+      note('');
+      var f=res.fields, keep=st.draft||{};
+      if(st.draft&&st.draft.kind==='quick'&&!$('work').hidden){
+        renderQuick({merchant:String(f.merchant||''),total:r2(Math.abs(Number(f.total)||0)),date:toIso(f.date)||today(),category:String(f.category||''),
+          account:String(f.account||''),note:String(f.note||''),cash:!!f.cash,who:keep.who||''});
+        var say=$('qSay'); if(say) say.value=text;
+      }
+    }else note(res.message||'That could not be turned into an entry. Fill in the fields by hand.','bad');
+  }catch(e){ note('The sentence could not be read just now. Fill in the fields by hand.','bad'); }
+  btn=$('qFill'); if(btn){ btn.disabled=false; btn.textContent='Fill in the form'; }
+}
+
+/* ---------- saving ---------- */
+function biggest(parts){ var big=0; for(var i=1;i<parts.length;i++) if(Math.abs(parts[i].amount)>Math.abs(parts[big].amount)) big=i; return big; }
+function draftParts(d){
+  if(d.kind==='receipt'){ var a=allocate(d.items,d.extra,d.total), parts=a.parts.map(function(p){return {category:p.category,amount:p.amount};});
+    if(Math.abs(a.gap)>=0.01&&parts.length){ var b=biggest(parts); parts[b].amount=r2(parts[b].amount+a.gap); }
+    if(!parts.length) parts=[{category:'',amount:d.total}];
+    return parts; }
+  return [{category:d.category,amount:d.total}];
+}
+function restore(){
+  var d=st.draft; if(!d){ hideWork(); return; }
+  if(d.kind==='receipt') renderReceipt(); else renderQuick(d);
+}
+// Save: the entry is kept on this phone first, then sent. Without a connection it waits in the list.
+async function saveDraft(){
+  var d=st.draft; if(!d||st.busy) return;
+  if(!d.total){ note('Enter the amount first.','bad'); return; }
+  if(!toIso(d.date)){ note('Pick the date first.','bad'); return; }
+  var parts=draftParts(d);
+  if(parts.some(function(p){return !p.category;})){ note('Choose a category for every line first.','bad'); return; }
+  st.busy=true; note('');
+  var id=st.editing||newId('E');
+  try{
+    st.who=d.who||''; await xcPut(st.db,'kv',st.who,'who');
+    var prev=st.editing?await xcGet(st.db,'queue',id):null, it=prev||{id:id,created:Date.now()};
+    it.kind=d.kind; it.draft=clone(d); it.state='send'; it.decision=null; it.candidates=null; it.preselect=-1; it.error=''; it.hint=''; it.tries=0;
+    delete it.blobs; delete it.pics;
+    it.entry={id:id,kind:d.kind,date:toIso(d.date),merchant:String(d.merchant||'').trim(),total:d.total,parts:parts,note:String(d.note||''),who:d.who||'',
+      account:d.cash?'':(d.account||''),cash:!!d.cash,at:it.created};
+    await xcPut(st.db,'queue',it);
+    st.editing=''; st.draft=null;
+    await loadQueue(); render();
+  }catch(e){ st.busy=false; note('This could not be kept on the phone ('+String((e&&e.message)||e).slice(0,100)+'). Try again.','bad'); return; }
+  st.busy=false;
+  await sendNow(id);
+}
+async function sendNow(id){
+  if(!online()){ hideWork(); note('Saved on this phone. It will go to the ledger when you are back online.','good'); requestSync(); return; }
+  busy('Saving to the ledger');
+  var out=await raceFlush(15000), it=await xcGet(st.db,'queue',id), mine=out&&out!==WAITED&&out.done?out.done[id]:null;
+  if(!it){ endSpin(); note(mine&&mine.message?mine.message:'Saved to the ledger.','good'); return; }
+  if(it.state==='choose'||it.state==='failed'){
+    if(spinning()){ await openItem(id); if(it.state==='failed') note(it.error,'bad'); }
+    else note(it.state==='choose'?'An entry needs your choice under "On this phone".':'An entry was not saved. See "On this phone".','bad');
+    return;
+  }
+  endSpin();
+  if(out&&out!==WAITED&&out.stop==='key') return;
+  if(out===WAITED) note('Saved on this phone. It is still being sent and will show in the ledger shortly.','good');
+  else if(out&&out.stop==='busy') note('Saved on this phone. '+(out.message||'The ledger is busy right now.')+' It will be sent again in about half a minute.','good');
+  else if(out&&(out.stop==='server'||out.stop==='http'||out.stop==='shape')) note('Saved on this phone. The ledger could not take it just now'+(out.message?' ('+out.message+')':'')+'. It will be tried again.','bad');
+  else note('Saved on this phone. It will go to the ledger when the connection is back.','good');
+  requestSync();
+}
+function chooser(it){
+  var list=it.candidates||[], kids=[h('h2',{text:'This may already be in the ledger'})];
+  if(it.hint&&/changed/.test(it.hint)) kids.push(h('p',{class:'aside',text:it.hint}));
+  kids.push(h('p',{class:'aside',text:(it.draft&&it.draft.merchant?it.draft.merchant+', ':'')+money(it.draft?it.draft.total:0)+(it.draft&&it.draft.date?', '+prettyDate(it.draft.date):'')}));
+  list.forEach(function(c,i){
+    kids.push(h('label',{class:'cand'},[h('input',{type:'radio',name:'pick',id:'pick'+i,value:String(i),checked:it.preselect===i}),
+      h('span',{},[h('strong',{text:'Update this one: '+c.title}),h('small',{text:c.sub}),h('small',{text:c.from})])])); });
+  kids.push(h('label',{class:'cand'},[h('input',{type:'radio',name:'pick',id:'pickNew',value:'new',checked:!list.length}),h('span',{},[h('strong',{text:'Add it as a new entry'}),h('small',{text:'Use this when it is a different purchase.'})])]));
+  kids.push(h('div',{class:'btns'},[
+    h('button',{class:'btn go',type:'button',id:'pickSave',text:'Save',onclick:async function(){
+      var sel=document.querySelector('input[name="pick"]:checked'); if(!sel){ note('Pick one of the choices first.','bad'); return; }
+      if(st.busy) return; st.busy=true; note('');
+      var c=sel.value==='new'?null:list[+sel.value], decision=c?{mode:'update',id:c.id,date:c.date,total:c.total}:{mode:'new'};
+      try{ await xcUpdate(st.db,it.id,function(cur){ cur.decision=decision; cur.state='send'; cur.tries=0; cur.error=''; });
+        st.editing=''; st.draft=null; await loadQueue(); render(); }
+      catch(e){ st.busy=false; note('That could not be kept on the phone. Try again.','bad'); return; }
+      st.busy=false; await sendNow(it.id); }}),
+    h('button',{class:'btn',type:'button',id:'pickBack',text:'Change the entry',onclick:function(){ restore(); }}),
+    h('button',{class:'btn',type:'button',id:'pickLater',text:'Later',onclick:closeWork})]));
+  showWork(kids);
+}
+
+/* ---------- what is waiting in the list ---------- */
+async function openItem(id){
+  if(st.busy) return;
+  if(st.editing&&st.editing!==id) await closeWork();
+  var it=await xcGet(st.db,'queue',id);
+  if(!it){ await loadQueue(); render(); return; }
+  if(it.state==='send'){
+    if(it.tries){ note('This one was sent and may already be in the ledger, so it cannot be changed here. Check the sheet.','bad'); return; }
+    await xcUpdate(st.db,id,function(cur){ if(cur.state!=='send'||cur.tries) return false; cur.state='hold'; });
+    it=await xcGet(st.db,'queue',id);
+    if(!it||it.state!=='hold'){ await loadQueue(); render(); return; }
+  }
+  if(!it.draft) return;
+  note(''); st.editing=id; st.draft=clone(it.draft);
+  if(it.state==='choose') chooser(it); else restore();
+  await loadQueue(); renderQueue();
+}
+async function discardItem(id){
+  if(st.confirm!==id){ st.confirm=id; clearTimeout(st.confirmTimer); st.confirmTimer=setTimeout(function(){ st.confirm=''; renderQueue(); },4000); renderQueue(); return; }
+  st.confirm=''; clearTimeout(st.confirmTimer);
+  var it=await xcGet(st.db,'queue',id);
+  await xcDel(st.db,'queue',id);
+  if(st.editing===id){ st.editing=''; hideWork(); }
+  await loadQueue(); render();
+  note(it&&it.state==='send'&&it.tries?'Removed from this phone. It was sent before, so check the sheet in case it is already there.':'Removed from this phone.');
+}
+async function retryItem(id){
+  await xcUpdate(st.db,id,function(cur){ if(cur.state!=='failed'||cur.draft) return false; cur.state='read'; cur.error=''; cur.reads=0; });
+  await loadQueue(); render(); await readNow(id);
+}
+// A picture that could not be read is typed in by hand instead; the entry takes its place in the list.
+async function byHand(id){
+  if(st.editing&&st.editing!==id) await closeWork();
+  var it=await xcGet(st.db,'queue',id); if(!it) return;
+  note(''); st.editing=id; renderQuick({date:isoFromDate(new Date(it.created||Date.now()))});
+  await loadQueue(); renderQueue();
+}
+
+/* ---------- sending ---------- */
+function requestSync(){
+  try{ if('serviceWorker' in navigator) navigator.serviceWorker.ready.then(function(reg){ if(reg.sync&&reg.sync.register) return reg.sync.register(XC.TAG); }).catch(function(){}); }catch(e){}
+}
+function raceFlush(ms){ return Promise.race([flush(true),sleep(ms).then(function(){return WAITED;})]); }
+// quiet: the caller reports the result itself.
+function flush(quiet){
+  if(!st.conn||!st.db) return Promise.resolve(null);
+  if(!online()){ requestSync(); return Promise.resolve(null); }
+  if(st.flushing){ st.again=true; return st.flushWait; }
+  st.flushing=true; renderQueue();
+  st.flushWait=(async function(){
+    var out=null;
+    try{ out=await xcLocked(function(){ return xcFlush(st.db,function(){ loadQueue().then(renderQueue,function(){}); }); }); }
+    catch(e){ out={sent:0,read:0,left:0,stop:'error',message:String((e&&e.message)||e),photoNote:'',done:{}}; }
+    st.flushing=false;
+    try{ await reloadState(); await loadQueue(); }catch(e){}
+    if(out.stop==='key'){ st.link='key'; st.linkMsg=out.message; }
+    else if(out.stop==='net'){ if(st.link==='ok') st.link='bad'; }
+    else if(out.sent||out.read||out.choose||out.failed) st.link='ok';
+    render();
+    if(out.stop==='key') keyNote();
+    else if(!quiet) tellResult(xcSummary(out),!(out.failed||out.choose),XC_SETUP[out.photoKind]?out.photoNote:'');
+    // The ledger was busy or stumbled: try again by itself a few times, further apart each time, then leave it to the next opening.
+    clearTimeout(st.retryTimer);
+    if(out.left&&(out.stop==='busy'||out.stop==='server'||out.stop==='http'||out.stop==='shape')){
+      var wait=[30000,90000,300000][st.fails]; st.fails++;
+      if(wait) st.retryTimer=setTimeout(function(){ flush(); },wait);
+    } else st.fails=0;
+    if(out.left&&out.stop) requestSync();
+    if(st.again){ st.again=false; return flush(quiet); }
+    return out;
+  })();
+  return st.flushWait;
+}
+
+// What a pass over the waiting list did, whether this page or the background worker ran it.
+function tellResult(text,plain,photoNote){
+  if(photoNote) note(photoNote,'bad');
+  else if(text&&$('work').hidden) note(text,plain?'good':'');
+}
+
+/* ---------- pictures shared from another app ---------- */
+async function takeShared(){
+  var inbox=[]; try{ inbox=await xcAll(st.db,'inbox'); }catch(e){ return; }
+  if(!inbox.length) return;
+  if(!st.conn||!cats().length){ note('A shared picture is waiting. Connect this phone to your ledger first.'); return; }
+  inbox.sort(function(a,b){ return String(a.id).localeCompare(String(b.id)); });
+  var files=inbox.map(function(x){ return x.file; }).filter(Boolean);
+  for(var i=0;i<inbox.length;i++) await xcDel(st.db,'inbox',inbox[i].id);
+  if(files.length) await onScan(files);
+}
+
+/* ---------- start ---------- */
+$('quickBtn').addEventListener('click',async function(){ if(st.busy) return; if(st.editing) await closeWork(); note(''); renderQuick(); });
+$('refreshBtn').addEventListener('click',function(){ if(!online()){ note('There is no connection right now. This shows what was in the ledger at '+(st.stateAt?when(st.stateAt):'the last connection')+'.'); return; } refresh(); });
+$('sendBtn').addEventListener('click',function(){ if(!online()){ note('There is no connection right now. Everything here is kept and goes out when you are back online.'); return; } flush(); });
+['cam','file'].forEach(function(k){ $(k+'Input').addEventListener('change',function(){
+  var fl=[], i; for(i=0;i<(this.files?this.files.length:0);i++) fl.push(this.files[i]);
+  try{ this.value=''; }catch(e){}
+  onScan(fl); }); });
+document.addEventListener('paste',function(ev){
+  var fl=ev.clipboardData&&ev.clipboardData.files, pics=[], i;
+  for(i=0;i<(fl?fl.length:0);i++) if(isPicture(fl[i])) pics.push(fl[i]);
+  if(!pics.length||!st.conn) return;
+  ev.preventDefault(); onScan(pics);
+});
+function carriesFiles(ev){ var t=ev.dataTransfer&&ev.dataTransfer.types, i; for(i=0;i<(t?t.length:0);i++) if(t[i]==='Files') return true; return false; }
+window.addEventListener('dragover',function(ev){ if(carriesFiles(ev)){ ev.preventDefault(); document.body.classList.add('drop'); } });
+window.addEventListener('dragleave',function(ev){ if(!ev.relatedTarget) document.body.classList.remove('drop'); });
+window.addEventListener('drop',function(ev){ document.body.classList.remove('drop'); if(!carriesFiles(ev)) return; ev.preventDefault(); if(st.conn) onScan(ev.dataTransfer.files); });
+$('setupGo').addEventListener('click',function(){
+  var setup=parseSetup($('setupText').value);
+  if(!setup){ setupError(/script\.google\.com/.test($('setupText').value)&&!/k=/.test($('setupText').value)?'That is the sheet\'s web address without its key. Paste the setup link from the sheet instead: Ledger hub, then Phone app: set up.':'That is not a setup link. Copy the whole link from the sheet: Ledger hub, then Phone app: set up.'); return; }
+  connectWith(setup);
+});
+$('setupCancel').addEventListener('click',function(){ st.reconnect=false; setupError(''); render(); });
+$('reconnectBtn').addEventListener('click',function(){ showWelcome(true); });
+$('forgetBtn').addEventListener('click',async function(){
+  var b=this;
+  if(b.getAttribute('data-sure')!=='1'){ b.setAttribute('data-sure','1'); b.textContent=st.queue.length?'Tap again: '+st.queue.length+' waiting here will be lost':'Tap again to disconnect'; setTimeout(function(){ b.removeAttribute('data-sure'); b.textContent='Disconnect this phone'; },5000); return; }
+  b.removeAttribute('data-sure'); b.textContent='Disconnect this phone';
+  var all=await xcAll(st.db,'queue'); for(var i=0;i<all.length;i++) await xcDel(st.db,'queue',all[i].id);
+  await xcDel(st.db,'kv','conn'); await xcDel(st.db,'kv','state');
+  st.conn=null; st.state=null; st.stateAt=0; st.link=''; st.queue=[]; st.editing=''; hideWork(); note(''); showWelcome(false);
+});
+$('installBtn').addEventListener('click',function(){ var ev=st.install; if(!ev) return; st.install=null; try{ ev.prompt(); }catch(e){} renderFoot(); });
+window.addEventListener('beforeinstallprompt',function(ev){ ev.preventDefault(); st.install=ev; if(st.conn) renderFoot(); });
+window.addEventListener('appinstalled',function(){ st.install=null; if(st.conn) renderFoot(); });
+// The app is already open and a setup link is opened on top of it: the address changes without a reload.
+window.addEventListener('hashchange',function(){ if(!st.db) return; var from=takeSetupFromAddress(); if(from) useSetup(from); });
+window.addEventListener('online',function(){ render(); refresh(); });
+window.addEventListener('offline',function(){ render(); });
+document.addEventListener('visibilitychange',function(){
+  if(document.visibilityState!=='visible'||!st.db||!st.conn) return;
+  loadQueue().then(function(){ return reloadState(); }).then(function(){ render(); if(online()&&(Date.now()-st.stateAt>120000||st.queue.length)) refresh(); },function(){});
+});
+if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol)){
+  navigator.serviceWorker.register('sw.js').catch(function(){});
+  navigator.serviceWorker.addEventListener('message',function(ev){
+    var d=ev.data||{};
+    if(d.type==='expenses-flushed'&&st.db) loadQueue().then(function(){ return reloadState(); }).then(function(){
+      if(d.stop==='key'){ st.link='key'; st.linkMsg=d.message||''; } else if(d.text&&st.link!=='key') st.link='ok';
+      render();
+      if(d.stop==='key') keyNote(); else tellResult(d.text||'',d.plain!==false,d.photoNote||'');
+    },function(){});
+    if(d.type==='expenses-update'&&d.version!==VERSION){ st.update=true; if(st.conn) renderFoot(); }
+  });
+}
+(async function start(){
+  try{ st.db=await xcOpen(); }catch(e){ fatal('This browser will not let the app keep entries on this device, so it cannot work here. Open it in Chrome, not in a private window.'); return; }
+  try{ if(navigator.storage&&navigator.storage.persist) navigator.storage.persist().catch(function(){}); }catch(e){}
+  try{
+    st.conn=(await xcGet(st.db,'kv','conn'))||null;
+    var cached=await xcGet(st.db,'kv','state'); if(cached&&cached.data){ st.state=cached.data; st.stateAt=cached.at||0; }
+    st.who=(await xcGet(st.db,'kv','who'))||'';
+    // A form that was open when the app was closed: what it held goes back to waiting.
+    var all=await xcAll(st.db,'queue'); for(var i=0;i<all.length;i++) if(all[i].state==='hold'){ all[i].state='send'; await xcPut(st.db,'queue',all[i]); }
+    await loadQueue();
+  }catch(e){ fatal('What is kept on this device could not be read ('+String((e&&e.message)||e).slice(0,100)+'). Close the app and open it again.'); return; }
+  var from=takeSetupFromAddress(), query=new URLSearchParams(location.search);
+  if(query.has('shared')||query.has('do')){ try{ history.replaceState(null,'',location.pathname); }catch(e){} }
+  render();
+  if(from) await useSetup(from); else if(st.conn) refresh();
+  await takeShared();
+  if(query.get('do')==='quick'&&st.conn&&cats().length&&$('work').hidden) renderQuick();
+})();
+})();
+</script>
+</body>
+</html>
