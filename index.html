@@ -80,6 +80,7 @@ body.drop main{outline:2px dashed var(--accent);outline-offset:6px;border-radius
 .btn.sm{padding:6px 12px;font-size:.86rem}
 .btn:disabled{opacity:.5;cursor:not-allowed}
 .check{display:flex;align-items:center;gap:8px;font-size:.92rem}
+.stack{display:flex;flex-direction:column;gap:6px}
 .slip{background:var(--receipt);border:1px dashed var(--line);border-radius:6px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}
 .item{display:grid;grid-template-columns:minmax(0,1fr) 84px;gap:6px 10px;align-items:center;padding:6px 0;border-bottom:1px dashed var(--line)}
 .item:last-child{border-bottom:0}
@@ -419,6 +420,109 @@ function applyRules(desc, rules) {
   return '';
 }
 
+// ---- How a purchase was paid ----
+// What a reader is told about the three payment fields. The same words go to every reader.
+var PAY_RULES = '"paid_with" is how it was paid: "card" for a credit or debit card (also when it was tapped with a phone or a watch), ' +
+  '"cash" only when cash was handed over as the payment (a cash back line on a card payment is still "card"), "check", "other" for ' +
+  'anything else (a gift card, store credit, PayPal, Venmo and the like), or "unknown" if it does not say. ' +
+  '"paid_detail" is the payment line as it is printed, in a few words (for example "AMEX", "VISA DEBIT", "Check 1042", "PayPal", ' +
+  '"Gift card"), or "". "card_last4" is the last four digits of the card that was charged, or "" if they do not show. An approval or ' +
+  'authorization code, a reference, order or transaction number, a member or rewards number and a store or register number are not ' +
+  'card numbers. If more than one payment was used, describe the one that paid the most. ';
+// The "Last 4" cell of an account lists the endings of its cards: "8005", or several, "8005, 1234".
+// Returns them as four-digit strings.
+function cardEndings(v) {
+  var s = String(v === null || v === undefined ? '' : v), m = s.match(/\d+/g) || [], out = [];
+  for (var i = 0; i < m.length; i++) {
+    var e = m[i];
+    if (e.length > 4) e = e.slice(-4);
+    // A cell that Sheets turned into a number has lost its leading zeros ("0412" shows as 412).
+    else if (e.length < 4 && m.length === 1 && /^\s*\d+\s*$/.test(s)) { while (e.length < 4) e = '0' + e; }
+    if (e.length === 4 && out.indexOf(e) < 0) out.push(e);
+  }
+  return out;
+}
+// The cards of one account: its "Last 4" cell, then its "Other cards" cell (a second card, the number a phone pays with).
+function acctEndings(a) {
+  var out = cardEndings(a && a.last4), more = cardEndings(a && a.more);
+  for (var i = 0; i < more.length; i++) if (out.indexOf(more[i]) < 0) out.push(more[i]);
+  return out;
+}
+// seen: what a receipt shows about the payment { last4, method ('card' | 'cash' | 'check' | 'other' | anything else), detail }
+// accounts: [{ name, last4, more }] as on the Accounts tab.
+// Returns { account, cash, note, card, known, shared, method, detail }:
+//   account: the account to file it under, or '' when the receipt does not settle it
+//   card: the four digits on the receipt, or ''; known: that card is on the Accounts tab;
+//   shared: the accounts that list it, when more than one does; note: a way of paying that has no account ("Paid with Check 1042")
+// Only an exact card ending, cash, or an account named on the receipt decides. A card brand alone never does.
+function payFrom(seen, accounts) {
+  seen = seen || {}; accounts = accounts || [];
+  var digits = String(seen.last4 === null || seen.last4 === undefined ? '' : seen.last4).replace(/\D/g, '');
+  var method = String(seen.method || '').toLowerCase().trim();
+  if (method !== 'card' && method !== 'cash' && method !== 'check' && method !== 'other') method = '';
+  var detail = String(seen.detail === null || seen.detail === undefined ? '' : seen.detail).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+  var out = { account: '', cash: false, note: '', card: digits.length >= 4 ? digits.slice(-4) : '', known: false, shared: [], method: method, detail: detail };
+  var i, hits = [];
+  if (out.card) {
+    for (i = 0; i < accounts.length; i++) {
+      if (accounts[i].name && accounts[i].name !== 'Cash' && acctEndings(accounts[i]).indexOf(out.card) >= 0) hits.push(accounts[i].name);
+    }
+    out.known = hits.length > 0;
+    if (hits.length === 1) out.account = hits[0]; else if (hits.length > 1) out.shared = hits;
+    if (!out.method) out.method = 'card';
+    return out;
+  }
+  if (method === 'cash') { out.cash = true; return out; }
+  if (!detail) return out;
+  // A way of paying that has its own row on the Accounts tab (PayPal, Venmo, a store card) is found by its name.
+  var upper = detail.toUpperCase(), best = '';
+  for (i = 0; i < accounts.length; i++) {
+    var n = String(accounts[i].name || '').toUpperCase().trim();
+    if (n.length >= 4 && n !== 'CASH' && n.length > best.length && upper.indexOf(n) >= 0) { best = n; out.account = accounts[i].name; }
+  }
+  if (!out.account && (method === 'check' || method === 'other')) out.note = 'Paid with ' + detail;
+  return out;
+}
+// One line for the person about what the receipt shows. account and cash are what is chosen on the form right now.
+function payLine(p, account, cash) {
+  if (!p) return '';
+  if (p.card) {
+    var card = 'a card ending in ' + p.card;
+    if (p.shared && p.shared.length > 1) return 'The receipt shows ' + card + ', which is listed for more than one account (' + p.shared.join(', ') + '). Choose the right one.';
+    if (p.known) return 'The receipt shows ' + card + '.';
+    if (cash) return 'The receipt shows ' + card + '.';
+    if (account) return 'The receipt shows ' + card + '. From now on that card is recognized as ' + account + '.';
+    return 'The receipt shows ' + card + ', which is not on the Accounts tab yet. Choose its account here and it is recognized from then on.';
+  }
+  if (p.cash) return 'The receipt shows a cash payment.';
+  if (!p.detail) return '';
+  if (p.method === 'card') return 'The receipt says ' + p.detail + ' but does not show the last four digits of the card.';
+  return 'The receipt says it was paid with ' + p.detail + '.';
+}
+// A card ending the person has just tied to an account is written to the Accounts tab: into the account's "Last 4" cell
+// when that is empty, otherwise into its "Other cards" cell, so "Last 4" stays one plain ending.
+// accounts: [{ name, last4, more, row }]. Returns { row, key ('last4' | 'more'), value, account, card }, or null when
+// there is nothing to remember.
+function cardLearn(card, name, accounts) {
+  card = String(card || ''); name = String(name || '');
+  if (!/^\d{4}$/.test(card) || !name || name === 'Cash') return null;
+  var at = -1, i;
+  for (i = 0; i < (accounts || []).length; i++) {
+    if (accounts[i].name !== 'Cash' && acctEndings(accounts[i]).indexOf(card) >= 0) return null;
+    if (at < 0 && accounts[i].name === name) at = i;
+  }
+  if (at < 0) return null;
+  function cell(v) { return String(v === null || v === undefined ? '' : v).replace(/\s+/g, ' ').trim(); }
+  var out = { row: accounts[at].row, key: 'last4', value: card, account: name, card: card };
+  if (!cell(accounts[at].last4)) return out;
+  var have = cell(accounts[at].more);
+  if (have.length > 160) return null;
+  out.key = 'more';
+  // A cell of nothing but endings is written back tidy; one with words in it keeps them.
+  out.value = /^[\d\s,;\/]*$/.test(have) ? cardEndings(have).concat([card]).join(', ') : have + ', ' + card;
+  return out;
+}
+
 // Time + a running counter + random tail, so ids made in the same millisecond never collide.
 var ID_SEQ = Math.floor(Math.random() * 1296);
 function newId(prefix) {
@@ -569,7 +673,8 @@ function xcRead(db, conn, it, out) {
           if (cur.state !== 'read') return false;
           var r = res.receipt;
           cur.draft = { kind: 'receipt', merchant: String(r.merchant || ''), date: String(r.date || xcToday(cur.created)), total: Number(r.total) || 0, extra: Number(r.extra) || 0,
-            items: r.items || [], account: String(r.account || ''), who: who || '', note: '', cash: false };
+            items: r.items || [], account: String(r.account || ''), who: who || '', note: String(r.note || ''), cash: r.cash === true,
+            pay: (r.pay && typeof r.pay === 'object') ? r.pay : null };
           cur.state = 'check'; cur.error = '';
         });
       }).then(function () { return false; });
@@ -636,7 +741,7 @@ function xcSummary(out) {
 <script>
 (function(){
 'use strict';
-var VERSION='1.0-20bb51a2', WAITED={};
+var VERSION='1.0-794ba58d', WAITED={};
 var st={db:null,conn:null,state:null,stateAt:0,who:'',queue:[],draft:null,editing:'',busy:false,flushing:false,again:false,flushWait:null,
   link:'',linkMsg:'',loading:false,install:null,thumbs:{},fails:0,retryTimer:0,confirm:'',confirmTimer:0,reconnect:false,update:false};
 function $(id){return document.getElementById(id);}
@@ -983,22 +1088,25 @@ function renderReceipt(){
     var sel=catSelect('rcCat'+i,it.category,true); sel.setAttribute('aria-label','Category for '+it.name); sel.addEventListener('change',function(){it.category=this.value;fillSummary();}); it.category=sel.value;
     slip.appendChild(h('div',{class:'item'},[h('span',{class:'nm',text:it.name}),amt,sel]));
   });
-  var acct=acctSelect('rcAcct',d.account); acct.addEventListener('change',function(){d.account=this.value;}); d.account=acct.value;
+  // What the receipt itself says about the payment, under "Paid with". It follows the two controls it is about.
+  var paid=h('p',{class:'aside',id:'rcPay'});
+  function sayPaid(){ var line=payLine(d.pay,d.account,d.cash); paid.textContent=line; paid.hidden=!line; }
+  var acct=acctSelect('rcAcct',d.account); acct.addEventListener('change',function(){d.account=this.value;sayPaid();}); d.account=acct.value;
   var who=whoSelect('rcWho',d.who); who.addEventListener('change',function(){d.who=this.value;}); d.who=who.value;
   var nt=h('input',{id:'rcNote',type:'text',value:d.note,placeholder:'Optional',oninput:function(){d.note=this.value;}});
-  var cash=h('input',{id:'rcCash',type:'checkbox',checked:d.cash,onchange:function(){d.cash=this.checked;}});
+  var cash=h('input',{id:'rcCash',type:'checkbox',checked:d.cash,onchange:function(){d.cash=this.checked;sayPaid();}});
   showWork([
     h('h2',{text:'Check the receipt'}),
     h('div',{class:'row'},[field('Store',merchant),field('Date',date)]),
     h('div',{class:'row'},[field('Total charged',total),field('Tax, tip and fees',extra)]),
     slip,
     h('div',{class:'sum',id:'rcSum'}),
-    h('div',{class:'row wide'},[field('Paid with',acct),field('Who',who)]),
+    h('div',{class:'row wide'},[h('div',{class:'stack'},[field('Paid with',acct),paid]),field('Who',who)]),
     field('Note',nt),
     h('label',{class:'check'},[cash,'Paid in cash']),
     formButtons('rcSave')
   ]);
-  fillSummary();
+  fillSummary(); sayPaid();
 }
 
 /* ---------- quick entry ---------- */
@@ -1077,6 +1185,8 @@ async function saveDraft(){
     delete it.blobs; delete it.pics;
     it.entry={id:id,kind:d.kind,date:toIso(d.date),merchant:String(d.merchant||'').trim(),total:d.total,parts:parts,note:String(d.note||''),who:d.who||'',
       account:d.cash?'':(d.account||''),cash:!!d.cash,at:it.created};
+    // A card the receipt showed and the sheet did not know goes along with the account chosen for it, to be remembered there.
+    if(d.kind==='receipt'&&d.pay&&d.pay.card&&!d.pay.known&&!d.cash&&d.account) it.entry.card=String(d.pay.card);
     await xcPut(st.db,'queue',it);
     st.editing=''; st.draft=null;
     await loadQueue(); render();

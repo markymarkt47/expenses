@@ -1,6 +1,6 @@
 // Expense Capture: keeps a copy of the app on the phone so it opens without a connection, takes pictures shared from
 // other apps, and sends what is waiting when the connection comes back.
-var VERSION = '1.0-20bb51a2', PREFIX = 'expenses-', CACHE = PREFIX + VERSION;
+var VERSION = '1.0-794ba58d', PREFIX = 'expenses-', CACHE = PREFIX + VERSION;
 var FILES = ['./index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png',
   './fonts/hanken-grotesk.woff2', './fonts/jetbrains-mono.woff2'];
 var HOME = new URL('./', self.location.href), SHARE = new URL('./share', self.location.href).pathname, INDEX = new URL('./index.html', self.location.href).href;
@@ -140,7 +140,8 @@ function xcRead(db, conn, it, out) {
           if (cur.state !== 'read') return false;
           var r = res.receipt;
           cur.draft = { kind: 'receipt', merchant: String(r.merchant || ''), date: String(r.date || xcToday(cur.created)), total: Number(r.total) || 0, extra: Number(r.extra) || 0,
-            items: r.items || [], account: String(r.account || ''), who: who || '', note: '', cash: false };
+            items: r.items || [], account: String(r.account || ''), who: who || '', note: String(r.note || ''), cash: r.cash === true,
+            pay: (r.pay && typeof r.pay === 'object') ? r.pay : null };
           cur.state = 'check'; cur.error = '';
         });
       }).then(function () { return false; });
