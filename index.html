@@ -181,6 +181,7 @@ body.drop main{outline:2px dashed var(--accent);outline-offset:6px;border-radius
     <li>It opens without a connection. Entries and receipt pictures made while offline wait on this phone and go to the ledger when the connection is back.</li>
     <li>Once installed, a screenshot can be sent here from any app: tap Share and pick Expenses.</li>
   </ul>
+  <label class="f" id="ownerRow" hidden>Entries from this phone start with<select id="ownerSel"></select></label>
   <div class="btns"><button class="btn sm go" id="installBtn" type="button" hidden>Install this app</button><button class="btn sm" id="reconnectBtn" type="button">Use a new setup link</button><button class="btn sm" id="forgetBtn" type="button">Disconnect this phone</button></div>
   <p class="foot" id="versionLine"></p>
 </details>
@@ -570,6 +571,16 @@ function xcGet(db, store, key) { return xcTx(db, store, 'readonly', function (s)
 function xcAll(db, store) { return xcTx(db, store, 'readonly', function (s) { return s.getAll(); }); }
 function xcPut(db, store, value, key) { return xcTx(db, store, 'readwrite', function (s) { return key === undefined ? s.put(value) : s.put(value, key); }); }
 function xcDel(db, store, key) { return xcTx(db, store, 'readwrite', function (s) { return s.delete(key); }); }
+// The name this device's entries start with: the person chosen for it, else the first name on the sheet's People list.
+function xcUsual(owner, people) {
+  people = people || [];
+  return (owner && people.indexOf(owner) >= 0) ? owner : (people[0] || '');
+}
+function xcUsualWho(db) {
+  return Promise.all([xcGet(db, 'kv', 'owner'), xcGet(db, 'kv', 'state')]).then(function (got) {
+    return xcUsual(got[0], got[1] && got[1].data && got[1].data.people);
+  });
+}
 // Changes one waiting item, if it is still there. fn returns false to leave it as it is.
 function xcUpdate(db, id, fn) {
   return xcGet(db, 'queue', id).then(function (cur) {
@@ -668,7 +679,7 @@ function xcRead(db, conn, it, out) {
     var msg = String(res.message || '');
     if (res.ok && res.receipt) {
       out.read++; out.done[it.id] = { result: 'read', message: '' };
-      return xcGet(db, 'kv', 'who').then(function (who) {
+      return xcUsualWho(db).then(function (who) {
         return xcUpdate(db, it.id, function (cur) {
           if (cur.state !== 'read') return false;
           var r = res.receipt;
@@ -741,8 +752,8 @@ function xcSummary(out) {
 <script>
 (function(){
 'use strict';
-var VERSION='1.0-794ba58d', WAITED={};
-var st={db:null,conn:null,state:null,stateAt:0,who:'',queue:[],draft:null,editing:'',busy:false,flushing:false,again:false,flushWait:null,
+var VERSION='1.0-f6eb82e6', WAITED={};
+var st={db:null,conn:null,state:null,stateAt:0,owner:'',askOwner:false,queue:[],draft:null,editing:'',busy:false,flushing:false,again:false,flushWait:null,
   link:'',linkMsg:'',loading:false,install:null,thumbs:{},fails:0,retryTimer:0,confirm:'',confirmTimer:0,reconnect:false,update:false};
 function $(id){return document.getElementById(id);}
 function h(tag,attrs,kids){
@@ -767,6 +778,24 @@ function online(){return navigator.onLine!==false;}
 function cats(){return st.state&&st.state.cats?st.state.cats:[];}
 function accounts(){return st.state&&st.state.accounts?st.state.accounts:[];}
 function people(){return st.state&&st.state.people?st.state.people:[];}
+// Whose phone this is. Its entries start with that name; without a choice it is the first name on the sheet's People list.
+function usual(){ return xcUsual(st.owner,people()); }
+async function setOwner(name){
+  st.owner=name; st.askOwner=false;
+  await xcPut(st.db,'kv',name,'owner'); await xcDel(st.db,'kv','askOwner');
+  renderFoot();
+}
+// Asked once on a phone that has just been connected, when the sheet lists more than one person.
+function askOwner(){
+  if(!st.askOwner||!st.conn||st.reconnect||st.draft||!$('work').hidden) return;
+  var p=people(); if(!st.state) return;
+  if(p.length<2){ st.askOwner=false; xcDel(st.db,'kv','askOwner'); return; }
+  showWork([h('h2',{text:'Who uses this phone?'}),
+    h('p',{class:'aside',text:'Entries made on this phone will start with that name. You can still choose someone else on any entry.'}),
+    h('div',{class:'btns',id:'ownerAsk'},p.map(function(name,i){
+      return h('button',{class:'btn',type:'button',id:'owner'+i,text:name,onclick:function(){ setOwner(name).then(function(){ hideWork(); note('Entries from this phone will start with '+name+'.','good'); }); }});
+    }))]);
+}
 
 /* ---------- messages ---------- */
 function note(text,kind,actionLabel,action){
@@ -817,6 +846,7 @@ async function connectWith(setup){
     if(res.ok&&res.state){
       st.conn={url:setup.url,key:setup.key}; await xcPut(st.db,'kv',st.conn,'conn');
       await takeState(res.state); st.link='ok'; st.reconnect=false; $('setupText').value=''; okay=true;
+      if(!st.owner){ st.askOwner=true; await xcPut(st.db,'kv',true,'askOwner'); }
     }else setupError(res.message||'The sheet did not accept that link. Get a fresh one from the sheet: Ledger hub, then Phone app: set up.');
   }catch(e){
     setupError(e.xc==='net'
@@ -872,6 +902,7 @@ function render(){
   $('app').hidden=!setUp;
   renderConn(); if(!setUp) return;
   renderMonth(); renderTiles(); renderQueue(); renderRecent(); renderFoot();
+  askOwner();
 }
 function renderConn(){
   var s='wait', t='Not connected yet';
@@ -932,6 +963,8 @@ function renderFoot(){
   if(st.update) $('versionLine').appendChild(h('button',{class:'link',type:'button',id:'reloadBtn',text:' A newer version is ready: reload',onclick:function(){ location.reload(); }}));
   var standalone=false; try{ standalone=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true; }catch(e){}
   $('installLine').hidden=standalone; $('installBtn').hidden=standalone||!st.install;
+  var sel=$('ownerSel'), p=people(); $('ownerRow').hidden=!p.length;
+  if(document.activeElement!==sel){ sel.textContent=''; p.forEach(function(name){ sel.appendChild(h('option',{value:name,text:name})); }); sel.value=usual(); }
 }
 var Q_LABEL={read:'Waiting to be read',check:'Ready to check',send:'Waiting to send',choose:'Needs your choice',failed:'Not saved',hold:'Open above'};
 function renderQueue(){
@@ -1074,14 +1107,13 @@ function fillSummary(){
   var a=receiptParts();
   a.parts.forEach(function(p){ box.appendChild(h('div',{},[h('span',{text:p.category||'No category yet'}),h('span',{class:'num',text:money(p.amount)})])); });
   box.appendChild(h('div',{class:'tot'},[h('span',{text:'Charged'}),h('span',{class:'num',text:money(st.draft.total)})]));
-  if(Math.abs(a.gap)>=0.01){ box.appendChild(h('span',{class:'gap',text:'The lines add up to '+money(a.sum)+'. The '+money(Math.abs(a.gap))+' difference will go to the largest category so the total matches what was charged.'})); }
+  if(Math.abs(a.gap)>=0.01){ box.appendChild(h('span',{class:'gap',text:'The lines and the tax on the receipt come to '+money(a.sum)+'. The '+money(Math.abs(a.gap))+' difference will go to the largest category so the total matches what was charged.'})); }
 }
 function renderReceipt(){
   var d=st.draft;
   var merchant=h('input',{id:'rcMerchant',type:'text',value:d.merchant,oninput:function(){d.merchant=this.value;}});
   var date=h('input',{id:'rcDate',type:'date',value:d.date,oninput:function(){d.date=this.value;}});
   var total=h('input',{id:'rcTotal',type:'text',inputmode:'decimal',class:'num',value:(Number(d.total)||0).toFixed(2),oninput:function(){d.total=r2(parseMoney(this.value)||0);fillSummary();}});
-  var extra=h('input',{id:'rcExtra',type:'text',inputmode:'decimal',class:'num',value:(Number(d.extra)||0).toFixed(2),oninput:function(){d.extra=r2(parseMoney(this.value)||0);fillSummary();}});
   var slip=h('div',{class:'slip'});
   d.items.forEach(function(it,i){
     var amt=h('input',{id:'rcAmt'+i,type:'text',inputmode:'decimal','aria-label':'Amount for '+it.name,value:(Number(it.amount)||0).toFixed(2),oninput:function(){it.amount=r2(parseMoney(this.value)||0);fillSummary();}});
@@ -1097,8 +1129,8 @@ function renderReceipt(){
   var cash=h('input',{id:'rcCash',type:'checkbox',checked:d.cash,onchange:function(){d.cash=this.checked;sayPaid();}});
   showWork([
     h('h2',{text:'Check the receipt'}),
-    h('div',{class:'row'},[field('Store',merchant),field('Date',date)]),
-    h('div',{class:'row'},[field('Total charged',total),field('Tax, tip and fees',extra)]),
+    field('Store',merchant),
+    h('div',{class:'row'},[field('Date',date),field('Total charged',total)]),
     slip,
     h('div',{class:'sum',id:'rcSum'}),
     h('div',{class:'row wide'},[h('div',{class:'stack'},[field('Paid with',acct),paid]),field('Who',who)]),
@@ -1111,7 +1143,7 @@ function renderReceipt(){
 
 /* ---------- quick entry ---------- */
 function renderQuick(pref){
-  var d=st.draft={kind:'quick',merchant:'',date:today(),total:0,category:'',account:'',who:st.who,note:'',cash:false};
+  var d=st.draft={kind:'quick',merchant:'',date:today(),total:0,category:'',account:'',who:usual(),note:'',cash:false};
   if(pref){ ['merchant','date','total','category','account','who','note','cash'].forEach(function(k){ if(pref[k]!==undefined) d[k]=pref[k]; }); }
   var say=h('textarea',{id:'qSay',placeholder:'Example: 250 dollar check to the fence guy yesterday, home maintenance'});
   var fill=h('button',{class:'btn',type:'button',id:'qFill',text:'Fill in the form',onclick:function(){ parseQuick(say.value); }});
@@ -1179,7 +1211,6 @@ async function saveDraft(){
   st.busy=true; note('');
   var id=st.editing||newId('E');
   try{
-    st.who=d.who||''; await xcPut(st.db,'kv',st.who,'who');
     var prev=st.editing?await xcGet(st.db,'queue',id):null, it=prev||{id:id,created:Date.now()};
     it.kind=d.kind; it.draft=clone(d); it.state='send'; it.decision=null; it.candidates=null; it.preselect=-1; it.error=''; it.hint=''; it.tries=0;
     delete it.blobs; delete it.pics;
@@ -1350,13 +1381,14 @@ $('setupGo').addEventListener('click',function(){
 });
 $('setupCancel').addEventListener('click',function(){ st.reconnect=false; setupError(''); render(); });
 $('reconnectBtn').addEventListener('click',function(){ showWelcome(true); });
+$('ownerSel').addEventListener('change',function(){ var name=this.value; if(name) setOwner(name).then(function(){ note('Entries from this phone will start with '+name+'.','good'); }); });
 $('forgetBtn').addEventListener('click',async function(){
   var b=this;
   if(b.getAttribute('data-sure')!=='1'){ b.setAttribute('data-sure','1'); b.textContent=st.queue.length?'Tap again: '+st.queue.length+' waiting here will be lost':'Tap again to disconnect'; setTimeout(function(){ b.removeAttribute('data-sure'); b.textContent='Disconnect this phone'; },5000); return; }
   b.removeAttribute('data-sure'); b.textContent='Disconnect this phone';
   var all=await xcAll(st.db,'queue'); for(var i=0;i<all.length;i++) await xcDel(st.db,'queue',all[i].id);
-  await xcDel(st.db,'kv','conn'); await xcDel(st.db,'kv','state');
-  st.conn=null; st.state=null; st.stateAt=0; st.link=''; st.queue=[]; st.editing=''; hideWork(); note(''); showWelcome(false);
+  await xcDel(st.db,'kv','conn'); await xcDel(st.db,'kv','state'); await xcDel(st.db,'kv','owner'); await xcDel(st.db,'kv','askOwner'); await xcDel(st.db,'kv','who');
+  st.conn=null; st.state=null; st.stateAt=0; st.owner=''; st.askOwner=false; st.link=''; st.queue=[]; st.editing=''; hideWork(); note(''); showWelcome(false);
 });
 $('installBtn').addEventListener('click',function(){ var ev=st.install; if(!ev) return; st.install=null; try{ ev.prompt(); }catch(e){} renderFoot(); });
 window.addEventListener('beforeinstallprompt',function(ev){ ev.preventDefault(); st.install=ev; if(st.conn) renderFoot(); });
@@ -1387,7 +1419,7 @@ if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol)){
   try{
     st.conn=(await xcGet(st.db,'kv','conn'))||null;
     var cached=await xcGet(st.db,'kv','state'); if(cached&&cached.data){ st.state=cached.data; st.stateAt=cached.at||0; }
-    st.who=(await xcGet(st.db,'kv','who'))||'';
+    st.owner=(await xcGet(st.db,'kv','owner'))||''; st.askOwner=!!(await xcGet(st.db,'kv','askOwner'));
     // A form that was open when the app was closed: what it held goes back to waiting.
     var all=await xcAll(st.db,'queue'); for(var i=0;i<all.length;i++) if(all[i].state==='hold'){ all[i].state='send'; await xcPut(st.db,'queue',all[i]); }
     await loadQueue();

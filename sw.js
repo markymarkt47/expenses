@@ -1,6 +1,6 @@
 // Expense Capture: keeps a copy of the app on the phone so it opens without a connection, takes pictures shared from
 // other apps, and sends what is waiting when the connection comes back.
-var VERSION = '1.0-794ba58d', PREFIX = 'expenses-', CACHE = PREFIX + VERSION;
+var VERSION = '1.0-f6eb82e6', PREFIX = 'expenses-', CACHE = PREFIX + VERSION;
 var FILES = ['./index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png',
   './fonts/hanken-grotesk.woff2', './fonts/jetbrains-mono.woff2'];
 var HOME = new URL('./', self.location.href), SHARE = new URL('./share', self.location.href).pathname, INDEX = new URL('./index.html', self.location.href).href;
@@ -37,6 +37,16 @@ function xcGet(db, store, key) { return xcTx(db, store, 'readonly', function (s)
 function xcAll(db, store) { return xcTx(db, store, 'readonly', function (s) { return s.getAll(); }); }
 function xcPut(db, store, value, key) { return xcTx(db, store, 'readwrite', function (s) { return key === undefined ? s.put(value) : s.put(value, key); }); }
 function xcDel(db, store, key) { return xcTx(db, store, 'readwrite', function (s) { return s.delete(key); }); }
+// The name this device's entries start with: the person chosen for it, else the first name on the sheet's People list.
+function xcUsual(owner, people) {
+  people = people || [];
+  return (owner && people.indexOf(owner) >= 0) ? owner : (people[0] || '');
+}
+function xcUsualWho(db) {
+  return Promise.all([xcGet(db, 'kv', 'owner'), xcGet(db, 'kv', 'state')]).then(function (got) {
+    return xcUsual(got[0], got[1] && got[1].data && got[1].data.people);
+  });
+}
 // Changes one waiting item, if it is still there. fn returns false to leave it as it is.
 function xcUpdate(db, id, fn) {
   return xcGet(db, 'queue', id).then(function (cur) {
@@ -135,7 +145,7 @@ function xcRead(db, conn, it, out) {
     var msg = String(res.message || '');
     if (res.ok && res.receipt) {
       out.read++; out.done[it.id] = { result: 'read', message: '' };
-      return xcGet(db, 'kv', 'who').then(function (who) {
+      return xcUsualWho(db).then(function (who) {
         return xcUpdate(db, it.id, function (cur) {
           if (cur.state !== 'read') return false;
           var r = res.receipt;
