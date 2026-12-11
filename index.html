@@ -91,6 +91,16 @@ body.drop main{outline:2px dashed var(--accent);outline-offset:6px;border-radius
 .sum div{display:flex;justify-content:space-between;gap:10px;font-size:.92rem}
 .sum .tot{font-weight:700;border-top:1px solid var(--line);padding-top:6px}
 .sum .gap{color:var(--warn);font-size:.85rem;display:block}
+.sum .cat{display:flex;flex-direction:column;gap:1px}
+.sum small{color:var(--muted);font-size:.8rem}
+.item.one{grid-template-columns:minmax(0,1fr)}
+.item.ed select{grid-column:auto}
+.item.ed .what,.item.ed .link{grid-column:1/-1;justify-self:start}
+.what{color:var(--muted);font-size:.8rem;overflow-wrap:anywhere}
+.f input:disabled,.f select:disabled{opacity:.6;cursor:not-allowed}
+button.ent{width:100%;background:none;border:0;border-bottom:1px solid var(--line);font:inherit;color:inherit;text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent}
+button.ent:hover,button.ent:active{background:var(--tint)}
+button.ent:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .cand{display:flex;gap:10px;align-items:flex-start;padding:10px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
 .cand input{margin-top:4px}
 .cand small{color:var(--muted);display:block}
@@ -171,7 +181,9 @@ body.drop main{outline:2px dashed var(--accent);outline-offset:6px;border-radius
 <section class="recent" aria-labelledby="recentLabel">
   <div class="rhead"><h2 id="recentLabel">Latest in the ledger</h2><button class="link" id="refreshBtn" type="button">Refresh</button></div>
   <div class="list" id="recent"><div class="empty">Nothing loaded yet.</div></div>
+  <div><button class="link" id="moreBtn" type="button" hidden></button></div>
 </section>
+<p class="foot" id="openHint">Tap an entry to see it in full or to change it.</p>
 <p class="foot" id="feedLine" hidden></p>
 <p class="foot" id="footLine">Every entry is saved as a row in your <a id="sheetLink" target="_blank" rel="noopener">Household Ledger</a> Google Sheet. Receipt pictures are read once and not kept.</p>
 <details class="help" id="help">
@@ -189,11 +201,20 @@ body.drop main{outline:2px dashed var(--accent);outline-offset:6px;border-radius
 </main>
 <script>
 // ===== Shared ledger core: used by the capture app and by the hub script =====
+// The last three columns keep what a receipt showed: the names of what was bought (items) and, for a receipt with more
+// than one thing on it, the printed prices before tax (base) and the tax, tip and fees on top of that (extra, so
+// amount = base + extra). A receipt with a single thing has only its total, so base and extra stay empty, as they do for
+// an entry that did not come from a receipt.
 var LEDGER_COLS = ['date', 'merchant', 'amount', 'category', 'note', 'who', 'account', 'status', 'source',
   'inBudget', 'purchaseId', 'purchaseTotal', 'bankId', 'postedDate', 'receipt', 'needsReview',
-  'enteredAt', 'updatedAt', 'rowId'];
+  'enteredAt', 'updatedAt', 'rowId', 'base', 'extra', 'items'];
+var LEDGER_HEADS = { base: 'Before tax', extra: 'Tax, tip and fees', items: 'Items' };
+var MONEY_COLS = { amount: 1, purchaseTotal: 1, base: 1, extra: 1 };
 var TEXT_COLS = { merchant: 1, category: 1, note: 1, who: 1, account: 1, status: 1, source: 1, inBudget: 1,
-  purchaseId: 1, bankId: 1, receipt: 1, needsReview: 1, enteredAt: 1, updatedAt: 1, rowId: 1 };
+  purchaseId: 1, bankId: 1, receipt: 1, needsReview: 1, enteredAt: 1, updatedAt: 1, rowId: 1, items: 1 };
+// The letter of a ledger column ("S" for the Row ID), and of the last one.
+function ledgerCol(key) { return String.fromCharCode(65 + LEDGER_COLS.indexOf(key)); }
+var LEDGER_LAST = String.fromCharCode(64 + LEDGER_COLS.length);
 
 function r2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
 
@@ -285,8 +306,7 @@ function rowFromArray(arr, rowNumber) {
   }
   o.date = toIso(o.date);
   o.postedDate = toIso(o.postedDate);
-  o.amount = parseMoney(o.amount);
-  o.purchaseTotal = parseMoney(o.purchaseTotal);
+  for (var k in MONEY_COLS) o[k] = parseMoney(o[k]);
   return o;
 }
 // Row object -> values for writing (numbers stay numbers, risky text is made safe).
@@ -294,7 +314,7 @@ function rowToArray(o) {
   var out = [];
   for (var i = 0; i < LEDGER_COLS.length; i++) {
     var k = LEDGER_COLS[i], v = o[k];
-    if (k === 'amount' || k === 'purchaseTotal') out.push(v === null || v === undefined || v === '' ? '' : r2(v));
+    if (MONEY_COLS[k]) out.push(v === null || v === undefined || v === '' ? '' : r2(v));
     else if (k === 'date' || k === 'postedDate') out.push(v || '');
     else out.push(TEXT_COLS[k] ? safeText(v) : (v === undefined || v === null ? '' : v));
   }
@@ -521,6 +541,210 @@ function cardLearn(card, name, accounts) {
   out.key = 'more';
   // A cell of nothing but endings is written back tidy; one with words in it keeps them.
   out.value = /^[\d\s,;\/]*$/.test(have) ? cardEndings(have).concat([card]).join(', ') : have + ', ' + card;
+  return out;
+}
+
+// ---- What a receipt showed, kept with each row ----
+function hasNum(v) { return v !== null && v !== undefined && v !== '' && !isNaN(Number(v)); }
+// Keeps amount = base + extra on a row (or a part of an entry) that carries a before-tax price.
+function setExtra(o) {
+  if (hasNum(o.base)) { o.base = r2(o.base); o.extra = r2((Number(o.amount) || 0) - o.base); }
+  else { o.base = null; o.extra = null; }
+  return o;
+}
+var ITEMS_MAX = 1500;
+function itemName(s) {
+  return String(s === null || s === undefined ? '' : s).replace(/[;\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+// Several pieces of Items text as one, cut at a whole item when it gets too long.
+function itemsJoin(bits) {
+  var keep = [], cut = 0, i;
+  for (i = 0; i < (bits || []).length; i++) { var b = String(bits[i] === null || bits[i] === undefined ? '' : bits[i]).trim(); if (b) keep.push(b); }
+  var s = keep.join('; ');
+  while (s.length > ITEMS_MAX && keep.length > 1) { keep.pop(); cut++; s = keep.join('; ') + '; and ' + cut + ' more'; }
+  return s.slice(0, ITEMS_MAX + 20);
+}
+// The Items text for one row: the name of the one thing bought, or for several things each name with its printed price
+// ("Milk 3.49; Eggs 2.99").
+function itemsText(list) {
+  var out = [], i;
+  for (i = 0; i < (list || []).length; i++) {
+    var name = itemName(list[i].name) || 'Item';
+    out.push(list.length === 1 ? name : name + ' ' + (Number(list[i].amount) || 0).toFixed(2));
+  }
+  return itemsJoin(out);
+}
+function itemsCount(text) { var s = String(text || '').trim(); return s ? s.split('; ').length : 0; }
+function biggestPart(parts) {
+  var big = 0;
+  for (var i = 1; i < parts.length; i++) if (Math.abs(parts[i].amount) > Math.abs(parts[big].amount)) big = i;
+  return big;
+}
+// The lines of a receipt as they are saved, one per category: what it comes to with its share of the tax and tip (amount)
+// and what was bought (items). A receipt with several things on it also keeps, per category, the printed prices before
+// tax (base) and the difference (extra), because the one tax figure was shared out between them. A receipt with a single
+// thing keeps neither: the total charged is all there is to it. A small difference from the total charged goes to the
+// largest category. sum and gap are as allocate gives them, before that correction.
+function receiptLines(items, extra, total) {
+  var a = allocate(items, extra, total), parts = [], by = {}, i;
+  for (i = 0; i < (items || []).length; i++) {
+    var key = 'c:' + (items[i].category || '');
+    if (!by[key]) by[key] = { base: 0, list: [] };
+    by[key].base = r2(by[key].base + (Number(items[i].amount) || 0));
+    by[key].list.push(items[i]);
+  }
+  for (i = 0; i < a.parts.length; i++) parts.push({ category: a.parts[i].category, amount: a.parts[i].amount });
+  if (Math.abs(a.gap) >= 0.005 && parts.length) { var big = biggestPart(parts); parts[big].amount = r2(parts[big].amount + a.gap); }
+  var single = (items || []).length < 2;
+  for (i = 0; i < parts.length; i++) {
+    var g = by['c:' + (parts[i].category || '')];
+    parts[i].base = (g && !single) ? g.base : null;
+    parts[i].items = g ? itemsText(g.list) : '';
+    setExtra(parts[i]);
+  }
+  return { parts: parts, sum: a.sum, gap: a.gap };
+}
+
+// ---- Looking at a purchase that is already in the ledger, and changing it ----
+// A note in "Needs review" that the hub wrote itself, as opposed to one a person typed.
+function isHubFlag(s) { s = String(s || ''); return s.indexOf('Check: ') === 0 || s.indexOf('Email: ') === 0; }
+// How a line of a purchase is pointed at: by its Row ID, or by its place in the sheet while it has none.
+function lineId(r) { return r.rowId || ('#' + r.row); }
+// A short fingerprint of everything a change would replace. If it differs from the one a person was shown, the purchase
+// has changed in the meantime and their change is not applied on top of it. What a change leaves as it finds it (the
+// "In budget" and "Needs review" cells, the receipt details) is not part of it.
+function purchaseMark(p) {
+  var keys = ['date', 'merchant', 'amount', 'category', 'note', 'who', 'account', 'status', 'purchaseTotal', 'bankId'], s = '', i, j;
+  for (i = 0; i < p.rows.length; i++) {
+    s += '\u0002' + lineId(p.rows[i]);
+    for (j = 0; j < keys.length; j++) {
+      var v = p.rows[i][keys[j]];
+      s += '\u0001' + ((v === null || v === undefined) ? '' : (typeof v === 'number' ? r2(v).toFixed(2) : String(v)));
+    }
+  }
+  function fnv(seed) {
+    var h = seed >>> 0;
+    for (var n = 0; n < s.length; n++) { h ^= s.charCodeAt(n); h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0; }
+    return ('0000000' + h.toString(16)).slice(-8);
+  }
+  return fnv(0x811c9dc5) + fnv(0x9747b28c);
+}
+// One purchase as the apps show it, and as they send it back when a person changes it.
+function purchaseView(p) {
+  var first = p.rows[0], cats = [], lines = [], review = '', j;
+  for (j = 0; j < p.rows.length; j++) {
+    var r = p.rows[j];
+    if (r.category && cats.indexOf(r.category) < 0) cats.push(r.category);
+    if (!review && r.needsReview) review = String(r.needsReview);
+    lines.push({ id: lineId(r), category: String(r.category || ''), amount: hasNum(r.amount) ? Number(r.amount) : 0,
+      base: hasNum(r.base) ? Number(r.base) : null, extra: hasNum(r.extra) ? Number(r.extra) : null, items: String(r.items || '') });
+  }
+  return { id: p.id, mark: purchaseMark(p), merchant: p.merchant || '', total: p.total, date: p.date || '', cats: cats, who: p.who || '',
+    status: p.status || '', account: p.account || '', note: String(first.note || ''), source: String(p.source || ''), bank: !!p.bankId,
+    posted: String(first.postedDate || ''), entered: String(first.enteredAt || ''), review: review, lines: lines };
+}
+// A change a person makes to a purchase that is already in the ledger.
+// p: the purchase, as groupPurchases gives it.
+// e: { date, merchant, total, lines: [{ id, category, amount }], note, who, account, cash }, already checked by the caller.
+//    A line's id is the lineId of the row it came from, or '' for a line that was added.
+// accounts: { name: { counts } }; now: 'YYYY-MM-DD HH:mm'.
+// What the bank has confirmed (the date, the amount and the account of a charge) is never changed from here.
+// Rows keep their Row IDs. The before-tax prices of lines that were not touched stay as they are; the rest of the receipt's
+// before-tax total is shared over the lines whose amounts changed, in proportion to those amounts.
+// Returns { error: 'amount' | 'lines' | 'sum', sum, total, bank } or
+//         { rewrites: [{ row, values, old }], clears: [row], gone: [old row], appends: [row], purchaseId, total, lines }.
+function planEdit(p, e, accounts, now) {
+  var bank = !!p.bankId, first = p.rows[0], i, j;
+  var total = bank ? r2(p.total) : r2(e.total);
+  if (!total && !bank) return { error: 'amount' };
+  var lines = [], at = {};
+  for (i = 0; i < (e.lines || []).length; i++) {
+    var ln = e.lines[i], key = 'c:' + String(ln.category || '');
+    if (at[key] === undefined) { at[key] = lines.length; lines.push({ category: String(ln.category || ''), amount: 0, ids: [] }); }
+    lines[at[key]].amount = r2(lines[at[key]].amount + (Number(ln.amount) || 0));
+    if (ln.id) lines[at[key]].ids.push(String(ln.id));
+  }
+  // A line of nothing goes away, unless it is the only one.
+  var kept = [];
+  for (i = 0; i < lines.length; i++) if (lines[i].amount !== 0) kept.push(lines[i]);
+  if (!kept.length && lines.length) kept.push(lines[0]);
+  lines = kept;
+  if (!lines.length) return { error: 'lines' };
+  var sum = 0;
+  for (i = 0; i < lines.length; i++) sum = r2(sum + lines[i].amount);
+  var diff = r2(total - sum);
+  if (Math.abs(diff) > 0.05) return { error: 'sum', sum: sum, total: total, bank: bank };
+  if (Math.abs(diff) >= 0.005) { var big = biggestPart(lines); lines[big].amount = r2(lines[big].amount + diff); }
+
+  // Which rows each line came from, and what those rows knew about the receipt.
+  var byId = {}, used = {}, full = true, allBase = 0;
+  for (i = 0; i < p.rows.length; i++) {
+    byId['i:' + lineId(p.rows[i])] = p.rows[i];
+    if (hasNum(p.rows[i].base)) allBase = r2(allBase + Number(p.rows[i].base)); else full = false;
+  }
+  for (i = 0; i < lines.length; i++) {
+    var L = lines[i], was = 0, baseSum = 0, every = true, texts = [];
+    L.src = [];
+    for (j = 0; j < L.ids.length; j++) {
+      var o = byId['i:' + L.ids[j]];
+      if (o && !used['i:' + L.ids[j]]) { used['i:' + L.ids[j]] = 1; L.src.push(o); }
+    }
+    for (j = 0; j < L.src.length; j++) {
+      was = r2(was + (Number(L.src[j].amount) || 0));
+      if (hasNum(L.src[j].base)) baseSum = r2(baseSum + Number(L.src[j].base)); else every = false;
+      if (L.src[j].items) texts.push(String(L.src[j].items));
+    }
+    L.items = itemsJoin(texts);
+    L.base = (L.src.length && every && Math.abs(was - L.amount) < 0.005) ? baseSum : null;
+  }
+  var spare = [];
+  for (i = 0; i < p.rows.length; i++) if (!used['i:' + lineId(p.rows[i])]) spare.push(p.rows[i]);
+  if (full) {
+    var rest = allBase, open = [], openSum = 0, given = 0, lost = [];
+    for (i = 0; i < lines.length; i++) {
+      if (lines[i].base !== null) rest = r2(rest - lines[i].base);
+      else { open.push(lines[i]); openSum = r2(openSum + lines[i].amount); }
+    }
+    for (i = 0; i < open.length; i++) {
+      open[i].base = openSum !== 0 ? r2(rest * open[i].amount / openSum) : (i === 0 ? rest : 0);
+      given = r2(given + open[i].base);
+    }
+    if (open.length) {
+      var top = biggestPart(open);
+      if (Math.abs(rest - given) >= 0.005) open[top].base = r2(open[top].base + (rest - given));
+      // What was on a row that is gone now belongs to the line that took its amount.
+      for (i = 0; i < spare.length; i++) if (spare[i].items) lost.push(String(spare[i].items));
+      if (lost.length) open[top].items = itemsJoin([open[top].items].concat(lost));
+    }
+  }
+  for (i = 0; i < lines.length; i++) for (j = 1; j < lines[i].src.length; j++) spare.push(lines[i].src[j]);
+
+  var cash = !bank && (e.cash === true || e.account === 'Cash'), acct, status, date;
+  if (bank) { acct = first.account || ''; status = first.status || ''; date = first.date || ''; }
+  else {
+    acct = cash ? 'Cash' : String(e.account || '');
+    status = cash ? 'Cash' : ((first.status === 'Cash' || !first.status) ? 'Provisional' : first.status);
+    date = e.date;
+  }
+  var moved = acct !== (first.account || ''), pid = first.purchaseId || newId('P');
+  function counted(name) {
+    var a = (accounts && Object.prototype.hasOwnProperty.call(accounts, name)) ? accounts[name] : null;
+    return (a && a.counts === false) ? 'No' : 'Yes';
+  }
+  var out = { rewrites: [], clears: [], gone: [], appends: [], purchaseId: pid, total: total, lines: lines.length };
+  for (i = 0; i < lines.length; i++) {
+    var ln2 = lines[i], old = ln2.src[0] || null, seat = old || spare.shift() || null, like = old || first;
+    var own = old ? String(old.needsReview || '') : '';
+    var row = { date: date, merchant: e.merchant, amount: ln2.amount, category: ln2.category, note: e.note, who: e.who, account: acct, status: status,
+      source: like.source || first.source || 'Typed in sheet', inBudget: moved ? counted(acct) : (like.inBudget || first.inBudget || counted(acct)),
+      purchaseId: pid, purchaseTotal: total, bankId: first.bankId || '', postedDate: first.postedDate || '', receipt: first.receipt || '',
+      // Someone has just looked at it, which is what the hub's own notes ask for. A note a person typed stays.
+      needsReview: (own && !isHubFlag(own)) ? own : '', enteredAt: like.enteredAt || first.enteredAt || now, updatedAt: now,
+      rowId: (old && old.rowId) ? old.rowId : newId('R'), base: ln2.base, extra: null, items: ln2.items };
+    setExtra(row);
+    if (seat) out.rewrites.push({ row: seat.row, values: row, old: seat }); else out.appends.push(row);
+  }
+  for (i = 0; i < spare.length; i++) { out.clears.push(spare[i].row); out.gone.push(spare[i]); }
   return out;
 }
 
@@ -752,7 +976,7 @@ function xcSummary(out) {
 <script>
 (function(){
 'use strict';
-var VERSION='1.0-f6eb82e6', WAITED={};
+var VERSION='1.0-7012c7b4', WAITED={}, RECENT_SHOWN=12;
 var st={db:null,conn:null,state:null,stateAt:0,owner:'',askOwner:false,queue:[],draft:null,editing:'',busy:false,flushing:false,again:false,flushWait:null,
   link:'',linkMsg:'',loading:false,install:null,thumbs:{},fails:0,retryTimer:0,confirm:'',confirmTimer:0,reconnect:false,update:false};
 function $(id){return document.getElementById(id);}
@@ -940,16 +1164,18 @@ function renderTiles(){
   $('fileHint').textContent=!ready?'After the first connection':'Or any saved picture of a receipt';
 }
 function renderRecent(){
-  var box=$('recent'), list=st.state&&st.state.recent?st.state.recent:null; box.textContent='';
+  var box=$('recent'), list=st.state&&st.state.recent?st.state.recent:null, more=$('moreBtn'); box.textContent=''; more.hidden=true;
   if(!list){ box.appendChild(h('div',{class:'empty',text:'Nothing loaded yet.'})); return; }
   if(!list.length){ box.appendChild(h('div',{class:'empty',text:'The ledger is empty. Photograph a receipt or add a quick entry to start it.'})); return; }
-  list.forEach(function(p){
+  // The newest dozen to start with; the rest of what the sheet sent on request.
+  if(list.length>RECENT_SHOWN){ more.hidden=false; more.textContent=st.more?'Show fewer':'Show '+(list.length-RECENT_SHOWN)+' more'; }
+  (st.more?list:list.slice(0,RECENT_SHOWN)).forEach(function(p,i){
     var c=p.cats||[], detail=prettyDate(p.date)+(c.length?' · '+(c.length>2?c.length+' categories':c.join(', ')):' · no category yet')+(p.who?' · '+p.who:'');
     var cls=p.status==='Provisional'?'prov':(p.status==='Pending'?'pend':'post');
     var label=p.status==='Provisional'?'Waiting for bank':(p.status||'Entered');
-    box.appendChild(h('div',{class:'ent'},[
-      h('div',{class:'m',text:p.merchant||'(no merchant)'}), h('div',{class:'a num',text:money(p.total)}),
-      h('div',{class:'d',text:detail}), h('div',{class:'s'},[h('span',{class:'pill '+cls,text:label})])]));
+    box.appendChild(h('button',{class:'ent',type:'button',onclick:function(){ openRecent(i); }},[
+      h('span',{class:'m',text:p.merchant||'(no merchant)'}), h('span',{class:'a num',text:money(p.total)}),
+      h('span',{class:'d',text:detail}), h('span',{class:'s'},[h('span',{class:'pill '+cls,text:label})])]));
   });
 }
 function renderFoot(){
@@ -1102,12 +1328,25 @@ async function readNow(id){
   note('Kept on this phone. It will be read when the connection is back.','good'); requestSync();
 }
 function receiptParts(){ var d=st.draft; return allocate(d.items,d.extra,d.total); }
+// What each category comes to once the tax on the receipt is shared out in proportion, and the words that say so.
+function receiptRows(d){
+  var a=allocate(d.items,d.extra,d.total), base={};
+  d.items.forEach(function(it){ var k=it.category||''; base[k]=r2((base[k]||0)+(Number(it.amount)||0)); });
+  return {gap:a.gap,sum:a.sum,rows:a.parts.map(function(p){
+    var b=base[p.category||'']||0;
+    return {category:p.category,amount:p.amount,how:taxWords(b,r2(p.amount-b))};
+  })};
+}
 function fillSummary(){
   var box=$('rcSum'); if(!box) return; box.textContent='';
-  var a=receiptParts();
-  a.parts.forEach(function(p){ box.appendChild(h('div',{},[h('span',{text:p.category||'No category yet'}),h('span',{class:'num',text:money(p.amount)})])); });
-  box.appendChild(h('div',{class:'tot'},[h('span',{text:'Charged'}),h('span',{class:'num',text:money(st.draft.total)})]));
-  if(Math.abs(a.gap)>=0.01){ box.appendChild(h('span',{class:'gap',text:'The lines and the tax on the receipt come to '+money(a.sum)+'. The '+money(Math.abs(a.gap))+' difference will go to the largest category so the total matches what was charged.'})); }
+  var d=st.draft; box.hidden=d.items.length<2; if(box.hidden) return;      // one line: the total charged says it all
+  var r=receiptRows(d);
+  r.rows.forEach(function(p){
+    var left=h('span',{class:'cat'},[h('span',{text:p.category||'No category yet'})]); if(p.how) left.appendChild(h('small',{text:p.how}));
+    box.appendChild(h('div',{},[left,h('span',{class:'num',text:money(p.amount)})]));
+  });
+  box.appendChild(h('div',{class:'tot'},[h('span',{text:'Charged'}),h('span',{class:'num',text:money(d.total)})]));
+  if(Math.abs(r.gap)>=0.01){ box.appendChild(h('span',{class:'gap',text:'The lines and the tax on the receipt come to '+money(r.sum)+'. The '+money(Math.abs(r.gap))+' difference will go to the largest category so the total matches what was charged.'})); }
 }
 function renderReceipt(){
   var d=st.draft;
@@ -1115,10 +1354,18 @@ function renderReceipt(){
   var date=h('input',{id:'rcDate',type:'date',value:d.date,oninput:function(){d.date=this.value;}});
   var total=h('input',{id:'rcTotal',type:'text',inputmode:'decimal',class:'num',value:(Number(d.total)||0).toFixed(2),oninput:function(){d.total=r2(parseMoney(this.value)||0);fillSummary();}});
   var slip=h('div',{class:'slip'});
+  // A receipt with a single line shows no price for it: the total charged is the amount. With several lines each keeps
+  // its printed price, and the summary under them shows what each category comes to with its share of the tax.
+  var single=d.items.length===1;
   d.items.forEach(function(it,i){
-    var amt=h('input',{id:'rcAmt'+i,type:'text',inputmode:'decimal','aria-label':'Amount for '+it.name,value:(Number(it.amount)||0).toFixed(2),oninput:function(){it.amount=r2(parseMoney(this.value)||0);fillSummary();}});
     var sel=catSelect('rcCat'+i,it.category,true); sel.setAttribute('aria-label','Category for '+it.name); sel.addEventListener('change',function(){it.category=this.value;fillSummary();}); it.category=sel.value;
-    slip.appendChild(h('div',{class:'item'},[h('span',{class:'nm',text:it.name}),amt,sel]));
+    var kids=[h('span',{class:'nm',text:it.name})];
+    if(!single){
+      var amt=h('input',{id:'rcAmt'+i,type:'text',inputmode:'decimal','aria-label':'Amount for '+it.name,value:(Number(it.amount)||0).toFixed(2),oninput:function(){it.amount=r2(parseMoney(this.value)||0);fillSummary();}});
+      kids.push(amt);
+    }
+    kids.push(sel);
+    slip.appendChild(h('div',{class:'item'+(single?' one':'')},kids));
   });
   // What the receipt itself says about the payment, under "Paid with". It follows the two controls it is about.
   var paid=h('p',{class:'aside',id:'rcPay'});
@@ -1189,17 +1436,205 @@ async function parseQuick(text){
 }
 
 /* ---------- saving ---------- */
-function biggest(parts){ var big=0; for(var i=1;i<parts.length;i++) if(Math.abs(parts[i].amount)>Math.abs(parts[big].amount)) big=i; return big; }
+// The lines that are saved. A line from a receipt also carries what was bought and, when the receipt had several things
+// on it, what the line came to before tax; the sheet keeps both next to the amount. One thing: just the total.
 function draftParts(d){
-  if(d.kind==='receipt'){ var a=allocate(d.items,d.extra,d.total), parts=a.parts.map(function(p){return {category:p.category,amount:p.amount};});
-    if(Math.abs(a.gap)>=0.01&&parts.length){ var b=biggest(parts); parts[b].amount=r2(parts[b].amount+a.gap); }
+  if(d.kind==='receipt'){ var parts=receiptLines(d.items,d.extra,d.total).parts.map(function(p){return {category:p.category,amount:p.amount,base:p.base,items:p.items};});
     if(!parts.length) parts=[{category:'',amount:d.total}];
     return parts; }
   return [{category:d.category,amount:d.total}];
 }
 function restore(){
   var d=st.draft; if(!d){ hideWork(); return; }
-  if(d.kind==='receipt') renderReceipt(); else renderQuick(d);
+  if(d.kind==='entry') renderEntry(); else if(d.kind==='receipt') renderReceipt(); else renderQuick(d);
+}
+
+/* ---------- an entry that is already in the ledger: looking at it, and changing it ---------- */
+// This part is the same in the page inside Claude and in the phone app. Each of them supplies entrySave (how a change
+// reaches the sheet) and entryClose.
+function stampWords(s){
+  var m=/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2}))?/.exec(String(s||'')); if(!m) return '';
+  var out=MON[+m[2]-1]+' '+(+m[3]);
+  if(m[4]!==undefined){ var hh=+m[4]; out+=', '+((hh%12)||12)+':'+m[5]+(hh<12?' AM':' PM'); }
+  return out;
+}
+var ENTRY_FROM={'Receipt':'from a receipt','Quick entry':'as a quick entry','Bank feed':'by the bank feed','Email':'from an email','Email bill':'from an emailed bill','Typed in sheet':'typed in the sheet'};
+// Where an entry stands and how it got into the ledger, in a sentence or two.
+function entryStatus(d){
+  var s=d.status, a='';
+  if(d.bank&&s==='Posted') a='Confirmed by the bank'+(d.posted&&prettyDate(d.posted)?' on '+prettyDate(d.posted):'')+'.';
+  else if(d.bank&&s==='Pending') a='Seen at the bank, not posted yet.';
+  else if(s==='Provisional') a='Waiting for the bank charge.';
+  else if(s==='Cash') a='Paid in cash.';
+  else if(s==='Unpaid') a='A bill that is waiting to be paid.';
+  else if(s) a=s+'.';
+  var how=ENTRY_FROM[d.source]||(d.source?'from: '+String(d.source).toLowerCase():''), at=stampWords(d.entered);
+  var b=at?'Entered '+at+(how?' '+how:'')+'.':(how?'Entered '+how+'.':'');
+  return [a,b].filter(Boolean).join(' ');
+}
+// How much of a line is tax, in words: "$46.82 + $2.98 tax".
+function taxWords(base,extra){
+  if(!hasNum(base)||!hasNum(extra)) return '';
+  base=Number(base); extra=Number(extra);
+  if(extra>=0.01) return money(base)+' + '+money(extra)+' '+(extra>Math.abs(base)*0.13?'tax, tip and fees':'tax');
+  if(extra<=-0.01) return money(base)+' less '+money(-extra)+' in discounts';
+  return '';
+}
+// v: a purchase as purchaseView gives it (an older script in the sheet sends less). can: it can be changed from here;
+// why: the reason when it cannot.
+function openEntry(v,can,why){
+  var lines=(v.lines||[]).map(function(l){ var a=Number(l.amount)||0;
+    return {id:String(l.id||''),category:String(l.category||''),amount:a,was:a,base:l.base,extra:l.extra,items:String(l.items||'')}; });
+  var cash=v.status==='Cash'||v.account==='Cash';
+  st.draft={kind:'entry',can:!!can&&lines.length>0,why:why||'',id:v.id||'',mark:v.mark||'',merchant:v.merchant||'',date:v.date||'',total:Number(v.total)||0,lines:lines,
+    cats:v.cats||[],account:cash?'':(v.account||''),cash:cash,who:v.who||'',note:v.note||'',bank:!!v.bank,status:v.status||'',source:v.source||'',
+    entered:v.entered||'',posted:v.posted||'',review:v.review||''};
+  note(''); renderEntry();
+}
+// The lines as they will be saved. With one line it is the whole total. With several, a difference between the lines and
+// the total goes to the largest line the person has not just typed an amount into, so what they typed stands.
+// Returns { lines, sum, gap, to (the line that takes the difference) } or { error, sum, gap }.
+function entryLines(d){
+  var lines=d.lines.map(function(l){ return {id:l.id,category:l.category,amount:r2(l.amount)}; }), sum=0, i, to=-1;
+  if(lines.length===1){ lines[0].amount=r2(d.total); return {lines:lines,sum:r2(d.total),gap:0,to:-1}; }
+  for(i=0;i<lines.length;i++) sum=r2(sum+lines[i].amount);
+  var gap=r2(d.total-sum);
+  if(Math.abs(gap)>=0.01){
+    for(i=0;i<lines.length;i++) if(!d.lines[i].touched&&(to<0||Math.abs(lines[i].amount)>Math.abs(lines[to].amount))) to=i;
+    var next=to<0?0:r2(lines[to].amount+gap);
+    if(to<0||next===0||(next<0)!==(d.total<0)){
+      return {error:'The lines add up to '+money(sum)+', but the total is '+money(d.total)+'. Change a line'+(d.bank?'':' or the total')+' so they agree.',sum:sum,gap:gap};
+    }
+    lines[to].amount=next;
+  }
+  // A line left at nothing is not saved.
+  var kept=lines.filter(function(l){ return l.amount!==0; });
+  return {lines:kept.length?kept:lines.slice(0,1),sum:sum,gap:gap,to:to};
+}
+function fillEntry(){
+  var box=$('enSum'); if(!box) return;
+  var d=st.draft, r=entryLines(d), text='';
+  if(d.lines.length>1){
+    if(r.error) text=r.error;
+    else if(Math.abs(r.gap)>=0.01) text='The lines come to '+money(r.sum)+'. The '+money(Math.abs(r.gap))+' difference will '+(r.gap>0?'go to ':'come off ')+
+      (d.lines[r.to].category||'the line without a category')+' so the total stays '+money(d.total)+'.';
+  }
+  box.textContent=''; box.hidden=!text;
+  if(text) box.appendChild(h('span',{class:'gap',text:text}));
+}
+function renderEntry(){
+  var d=st.draft, status=entryStatus(d), check=String(d.review||'').replace(/^(Check|Email): /,'');
+  var head=[h('h2',{text:'In the ledger'}), status?h('p',{class:'aside',id:'enStatus',text:status}):null,
+    check?h('div',{class:'notice',id:'enReview',text:'To check: '+check}):null];
+  if(!d.can){
+    // Nothing can be changed from here: what is known is listed.
+    var facts=[['Store',d.merchant||'(no merchant)'],['Date',prettyDate(d.date)||d.date],['Total',money(d.total)],
+      ['Category',d.cats.length?d.cats.join(', '):'No category yet'],['Who',d.who||'No one in particular']];
+    showWork(head.concat([
+      h('div',{class:'sum',id:'enPlain'},facts.map(function(f){ return h('div',{},[h('span',{text:f[0]}),h('span',{text:f[1]})]); })),
+      d.why?h('p',{class:'aside',id:'enWhy',text:d.why}):null,
+      h('div',{class:'btns'},[h('button',{class:'btn',type:'button',id:'enClose',text:'Close',onclick:entryClose})])]));
+    return;
+  }
+  var merchant=h('input',{id:'enMerchant',type:'text',value:d.merchant,oninput:function(){d.merchant=this.value;}});
+  var date=h('input',{id:'enDate',type:'date',value:d.date,disabled:d.bank,oninput:function(){d.date=this.value;}});
+  var total=h('input',{id:'enTotal',type:'text',inputmode:'decimal',class:'num',value:(Number(d.total)||0).toFixed(2),disabled:d.bank,
+    oninput:function(){d.total=r2(parseMoney(this.value)||0);fillEntry();}});
+  var slip=h('div',{class:'slip',id:'enLines'});
+  function drawLines(){
+    slip.textContent='';
+    var many=d.lines.length>1;
+    d.lines.forEach(function(l,i){
+      var sel=catSelect('enCat'+i,l.category,true); sel.setAttribute('aria-label',many?'Category of line '+(i+1):'Category');
+      sel.addEventListener('change',function(){l.category=this.value;}); l.category=sel.value;
+      var kids=[sel];
+      if(many) kids.push(h('input',{id:'enAmt'+i,type:'text',inputmode:'decimal','aria-label':'Amount of line '+(i+1),value:(Number(l.amount)||0).toFixed(2),
+        oninput:function(){ l.amount=r2(parseMoney(this.value)||0); l.touched=true; var w=$('enHow'+i); if(w) w.hidden=Math.abs(l.amount-l.was)>=0.005; fillEntry(); }}));
+      // What the receipt said about this line. The tax is only spelled out where there is something to add up:
+      // a purchase in several categories, or a line of several things.
+      if(l.items) kids.push(h('small',{class:'what',id:'enItems'+i,text:l.items}));
+      var how=(many||itemsCount(l.items)>1)?taxWords(l.base,l.extra):'';
+      if(how) kids.push(h('small',{class:'what',id:'enHow'+i,hidden:Math.abs(l.amount-l.was)>=0.005,text:how}));
+      if(many) kids.push(h('button',{class:'link',type:'button',id:'enDrop'+i,text:'Remove this line',onclick:function(){
+        d.lines.splice(i,1); drawLines(); fillEntry(); }}));
+      slip.appendChild(h('div',{class:'item ed'+(many?'':' one')},kids));
+    });
+    split.hidden=d.lines.length>=12;
+  }
+  var split=h('button',{class:'link',type:'button',id:'enSplit',text:'Split into another category',onclick:function(){
+    if(d.lines.length===1){ d.lines[0].amount=r2(d.total); }
+    d.lines.push({id:'',category:'',amount:0,was:0,base:null,extra:null,items:'',touched:true});
+    drawLines(); fillEntry();
+    var f=$('enAmt'+(d.lines.length-1)); if(f&&f.focus){ f.focus(); if(f.select) f.select(); }
+  }});
+  // An account or a name that is no longer on its list in the sheet stays what it is unless the person picks another.
+  var acct=acctSelect('enAcct',d.account);
+  if(d.account&&acct.value!==d.account){ acct.appendChild(h('option',{value:d.account,text:d.account})); acct.value=d.account; }
+  acct.disabled=d.bank; acct.addEventListener('change',function(){d.account=this.value;});
+  var who=whoSelect('enWho',d.who);
+  if(d.who&&who.value!==d.who){ who.appendChild(h('option',{value:d.who,text:d.who})); who.value=d.who; }
+  who.addEventListener('change',function(){d.who=this.value;});
+  var nt=h('input',{id:'enNote',type:'text',value:d.note,placeholder:'Optional',oninput:function(){d.note=this.value;}});
+  var cash=h('input',{id:'enCash',type:'checkbox',checked:d.cash,onchange:function(){d.cash=this.checked;}});
+  showWork(head.concat([
+    field('Store',merchant),
+    h('div',{class:'row'},[field('Date',date),field(d.bank?'Charged':'Total',total)]),
+    d.bank?h('p',{class:'aside',id:'enBank',text:'The date, the amount and the account come from the bank, so they are not changed here.'}):null,
+    slip,
+    h('div',{class:'sum',id:'enSum',hidden:true}),
+    h('div',{},[split]),
+    h('div',{class:'row wide'},[field('Paid with',acct),field('Who',who)]),
+    field('Note',nt),
+    d.bank?null:h('label',{class:'check'},[cash,'Paid in cash']),
+    h('div',{class:'btns'},[h('button',{class:'btn go',type:'button',id:'enSave',text:'Save changes',onclick:entrySave}),
+      h('button',{class:'btn',type:'button',id:'enClose',text:'Close',onclick:entryClose})])
+  ]));
+  drawLines(); fillEntry();
+}
+// What is sent when a change is saved, or { error } with what to fix first.
+function entryRequest(d){
+  if(!d.bank&&!d.total) return {error:'Enter the amount first.'};
+  if(!d.bank&&!toIso(d.date)) return {error:'Pick the date first.'};
+  var r=entryLines(d);
+  if(r.error) return {error:r.error};
+  if(r.lines.some(function(l){ return !l.category; })) return {error:r.lines.length>1?'Choose a category for every line first.':'Choose a category first.'};
+  return {entry:{date:toIso(d.date)||d.date,merchant:String(d.merchant||'').trim(),total:d.total,lines:r.lines,note:String(d.note||''),who:d.who||'',
+    account:d.cash?'':(d.account||''),cash:!!d.cash}};
+}
+
+function entryClose(){ hideWork(); }
+var OLD_SCRIPT='Changing an entry from here needs the newer script in your sheet. Until then, change it in the sheet itself.';
+// An entry in the list of what is in the ledger is opened: everything about it, in a form that can be changed.
+function openRecent(i){
+  if(st.busy) return;
+  var list=st.state&&st.state.recent?st.state.recent:[], v=list[i]; if(!v) return;
+  if(st.draft&&!st.editing&&st.draft.kind!=='entry'&&!$('work').hidden){ note('Save or discard the entry you are working on first.','bad'); return; }
+  var can=!!(st.state.edit&&v.id&&v.mark&&v.lines&&v.lines.length);
+  function go(){ openEntry(v,can,can?'':OLD_SCRIPT); }
+  if(st.editing) closeWork().then(go); else go();
+}
+// A change goes straight to the sheet, which checks that the entry is still what this phone was shown.
+async function entrySave(){
+  var d=st.draft; if(!d||d.kind!=='entry'||st.busy) return;
+  var req=entryRequest(d); if(req.error){ note(req.error,'bad'); return; }
+  if(!online()){ note('Changing an entry needs a connection. Try again when you are back online.','bad'); return; }
+  st.busy=true; note(''); busy('Saving the change');
+  var res=null, fail=null;
+  try{ res=await xcPost(st.conn,{action:'edit',id:d.id,mark:d.mark,entry:req.entry},XC.SEND_MS); }catch(e){ fail=e; }
+  st.busy=false;
+  function back(text){ st.draft=d; renderEntry(); if(text) note(text,'bad'); }
+  if(fail){ back(fail.xc==='net'?'The change could not be sent, or no answer came back. Tap Refresh to see whether it was saved, then try again if it was not.':(fail.message||'The change was not saved.')); return; }
+  if(res.ok&&res.state){ try{ await takeState(res.state); st.link='ok'; st.linkMsg=''; }catch(e){} }
+  if(res.ok&&res.result==='saved'){ hideWork(); render(); note(res.message||'Saved the change.','good'); return; }
+  if(res.ok&&(res.result==='changed'||res.result==='gone')){
+    hideWork(); render();
+    var now=(st.state&&st.state.recent?st.state.recent:[]).filter(function(x){ return x.id===d.id; })[0];
+    if(res.result==='changed'&&now) openEntry(now,true,'');
+    note(res.message||'That entry has changed in the ledger. Nothing was saved.','bad'); return;
+  }
+  if(res.error==='key'||res.error==='not_set_up'){ st.link='key'; st.linkMsg=res.message||''; back(''); renderConn(); keyNote(); return; }
+  if(res.error==='bad_request'){ back(OLD_SCRIPT); return; }
+  back(res.message||'The change was not saved.');
 }
 // Save: the entry is kept on this phone first, then sent. Without a connection it waits in the list.
 async function saveDraft(){
@@ -1358,6 +1793,7 @@ async function takeShared(){
 
 /* ---------- start ---------- */
 $('quickBtn').addEventListener('click',async function(){ if(st.busy) return; if(st.editing) await closeWork(); note(''); renderQuick(); });
+$('moreBtn').addEventListener('click',function(){ st.more=!st.more; renderRecent(); });
 $('refreshBtn').addEventListener('click',function(){ if(!online()){ note('There is no connection right now. This shows what was in the ledger at '+(st.stateAt?when(st.stateAt):'the last connection')+'.'); return; } refresh(); });
 $('sendBtn').addEventListener('click',function(){ if(!online()){ note('There is no connection right now. Everything here is kept and goes out when you are back online.'); return; } flush(); });
 ['cam','file'].forEach(function(k){ $(k+'Input').addEventListener('change',function(){

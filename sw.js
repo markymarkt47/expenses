@@ -1,6 +1,6 @@
 // Expense Capture: keeps a copy of the app on the phone so it opens without a connection, takes pictures shared from
 // other apps, and sends what is waiting when the connection comes back.
-var VERSION = '1.0-f6eb82e6', PREFIX = 'expenses-', CACHE = PREFIX + VERSION;
+var VERSION = '1.0-7012c7b4', PREFIX = 'expenses-', CACHE = PREFIX + VERSION;
 var FILES = ['./index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png',
   './fonts/hanken-grotesk.woff2', './fonts/jetbrains-mono.woff2'];
 var HOME = new URL('./', self.location.href), SHARE = new URL('./share', self.location.href).pathname, INDEX = new URL('./index.html', self.location.href).href;
