@@ -87,6 +87,7 @@ body.drop main{outline:2px dashed var(--accent);outline-offset:6px;border-radius
 .item .nm{font-family:var(--mono);font-size:.82rem;overflow-wrap:anywhere}
 .item input{font-family:var(--mono);text-align:right;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);width:100%}
 .item select{grid-column:1/-1;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);width:100%}
+select[data-area="rental"]{border-left:5px solid var(--warn)} select[data-area="business"]{border-left:5px solid var(--accent)}
 .sum{display:flex;flex-direction:column;gap:4px}
 .sum div{display:flex;justify-content:space-between;gap:10px;font-size:.92rem}
 .sum .tot{font-weight:700;border-top:1px solid var(--line);padding-top:6px}
@@ -976,7 +977,7 @@ function xcSummary(out) {
 <script>
 (function(){
 'use strict';
-var VERSION='1.0-7012c7b4', WAITED={}, RECENT_SHOWN=12;
+var VERSION='1.0-529ba3d2', WAITED={}, RECENT_SHOWN=12;
 var st={db:null,conn:null,state:null,stateAt:0,owner:'',askOwner:false,queue:[],draft:null,editing:'',busy:false,flushing:false,again:false,flushWait:null,
   link:'',linkMsg:'',loading:false,install:null,thumbs:{},fails:0,retryTimer:0,confirm:'',confirmTimer:0,reconnect:false,update:false};
 function $(id){return document.getElementById(id);}
@@ -1231,12 +1232,9 @@ function qBtn(text,fn,main){ return h('button',{class:'btn sm'+(main?' go':''),t
 
 /* ---------- form pieces ---------- */
 function field(label,control){ return h('label',{class:'f'},[label,control]); }
-function catSelect(id,value,allowBlank){
-  var s=h('select',{id:id}); if(allowBlank) s.appendChild(h('option',{value:'',text:'Choose a category'}));
-  cats().forEach(function(c){ s.appendChild(h('option',{value:c.name,text:c.name})); });
-  if(value&&!cats().some(function(c){return c.name===value;})) value='';
-  s.value=value||''; return s;
-}
+// catSelect is in the part shared with the page inside Claude: one area's list at a time (personal, rental, business).
+function catList(){ return cats(); }
+function acctUse(name){ var a=accounts().filter(function(x){ return x.name===name; })[0]; return (a&&a.use)||''; }
 function acctSelect(id,value){
   var s=h('select',{id:id}); s.appendChild(h('option',{value:'',text:'Not sure (the bank will tell)'}));
   accounts().forEach(function(a){ if(a.name==='Cash') return; s.appendChild(h('option',{value:a.name,text:a.name+(a.last4?' ('+a.last4+')':'')})); });
@@ -1449,6 +1447,56 @@ function restore(){
   if(d.kind==='entry') renderEntry(); else if(d.kind==='receipt') renderReceipt(); else renderQuick(d);
 }
 
+/* ---------- choosing a category: personal, rental and business are three separate lists ---------- */
+// This part is the same in the page inside Claude and in the phone app. Each of them supplies catList (the categories,
+// in the order of the Categories tab) and acctUse (what an account is used for, '' when the sheet does not say).
+// Which of the three a category belongs to: its group on the Categories tab when the sheet sends it ("Rental ...",
+// "Business ..."), otherwise the front of its name ("Rental: Repairs").
+function catArea(c){
+  var g=String(c&&c.group||'').trim(), n=String(c&&c.name||'');
+  if(g?/^rental/i.test(g):/^rental:/i.test(n)) return 'rental';
+  if(g?/^business/i.test(g):/^business:/i.test(n)) return 'business';
+  return 'personal';
+}
+function acctArea(name){ var u=String((name&&acctUse(name))||''); return /^rental/i.test(u)?'rental':(/^business/i.test(u)?'business':'personal'); }
+var CAT_AREAS={personal:{pick:'Choose a category',go:'Personal…'},rental:{pick:'Choose a rental category',go:'Rental property…'},
+  business:{pick:'Choose a business category',go:'Business…'}};
+var CAT_GO='>area:';            // the value of the choices that lead to another list; no category is called that
+// One list at a time: the categories of one area, and under "Other areas" the way to the other two. Choosing one of
+// those puts that area's list in the same place, with nothing chosen yet. area: where to start when there is no value.
+function catSelect(id,value,allowBlank,area){
+  var all=catList(), s=h('select',{id:id}), hit=null, i;
+  for(i=0;i<all.length;i++) if(all[i].name===value) hit=all[i];
+  if(!hit) value='';
+  s._area=hit?catArea(hit):(CAT_AREAS[area]?area:'personal'); s._blank=!!allowBlank;
+  catFill(s,value);
+  s.addEventListener('change',function(){
+    if(String(s.value).indexOf(CAT_GO)===0){ s._area=String(s.value).slice(CAT_GO.length); catFill(s,''); }
+  });
+  return s;
+}
+function catFill(s,value){
+  var all=catList(), area=s._area, box=s, group=null, i;
+  var grouped=area==='personal'&&all.some(function(c){ return catArea(c)==='personal'&&String(c.group||'').trim(); });
+  s.textContent=''; s.setAttribute('data-area',area);
+  if(s._blank||!value) s.appendChild(h('option',{value:'',text:CAT_AREAS[area].pick}));
+  for(i=0;i<all.length;i++){
+    if(catArea(all[i])!==area) continue;
+    if(grouped){
+      var g=String(all[i].group||'').trim()||'Other';
+      if(g!==group){ group=g; box=h('optgroup',{label:g}); s.appendChild(box); }
+    }
+    box.appendChild(h('option',{value:all[i].name,text:all[i].name}));
+  }
+  var others=['personal','rental','business'].filter(function(a){ return a!==area&&all.some(function(c){ return catArea(c)===a; }); });
+  if(others.length){
+    var og=h('optgroup',{label:'Other areas'});
+    others.forEach(function(a){ og.appendChild(h('option',{value:CAT_GO+a,text:CAT_AREAS[a].go})); });
+    s.appendChild(og);
+  }
+  s.value=value||'';
+}
+
 /* ---------- an entry that is already in the ledger: looking at it, and changing it ---------- */
 // This part is the same in the page inside Claude and in the phone app. Each of them supplies entrySave (how a change
 // reaches the sheet) and entryClose.
@@ -1545,7 +1593,7 @@ function renderEntry(){
     slip.textContent='';
     var many=d.lines.length>1;
     d.lines.forEach(function(l,i){
-      var sel=catSelect('enCat'+i,l.category,true); sel.setAttribute('aria-label',many?'Category of line '+(i+1):'Category');
+      var sel=catSelect('enCat'+i,l.category,true,acctArea(d.cash?'':d.account)); sel.setAttribute('aria-label',many?'Category of line '+(i+1):'Category');
       sel.addEventListener('change',function(){l.category=this.value;}); l.category=sel.value;
       var kids=[sel];
       if(many) kids.push(h('input',{id:'enAmt'+i,type:'text',inputmode:'decimal','aria-label':'Amount of line '+(i+1),value:(Number(l.amount)||0).toFixed(2),
