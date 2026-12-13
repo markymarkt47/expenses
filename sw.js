@@ -1,12 +1,14 @@
 // Expense Capture: keeps a copy of the app on the phone so it opens without a connection, takes pictures shared from
 // other apps, and sends what is waiting when the connection comes back.
-var VERSION = '1.0-82c29b4c', PREFIX = 'expenses-', CACHE = PREFIX + VERSION;
+var VERSION = '1.0-3379bfa2', PREFIX = 'expenses-', CACHE = PREFIX + VERSION;
 var FILES = ['./index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png',
   './fonts/hanken-grotesk.woff2', './fonts/jetbrains-mono.woff2'];
 var HOME = new URL('./', self.location.href), SHARE = new URL('./share', self.location.href).pathname, INDEX = new URL('./index.html', self.location.href).href;
 
 // ===== Shared by the page and the background worker: what is kept on this device, and sending it when there is a connection =====
-var XC = { DB: 'expenses-capture', LOCK: 'expenses-flush', TAG: 'expenses-flush', SEND_MS: 45000, READ_MS: 150000 };
+var XC = { DB: 'expenses-capture', LOCK: 'expenses-flush', TAG: 'expenses-flush', SEND_MS: 45000, READ_MS: 150000,
+  // A picture that saves itself and got no answer is tried again by itself: this long after each try, and no more often.
+  AUTO_WAITS: [20000, 120000, 600000, 1800000] };
 // Problems with reading pictures that waiting will not fix: the sheet has to be set up first.
 var XC_SETUP = { no_reading_key: 1, reading_key: 1, reading_credit: 1, reading_setup: 1 };
 
@@ -130,9 +132,29 @@ function xcSend(db, conn, it, out) {
     return xcUpdate(db, it.id, function (cur) { cur.state = 'failed'; cur.error = msg || 'The ledger did not accept this entry.'; cur.tries = 0; });
   }, function (e) { out.stop = (e && e.xc) || 'net'; out.message = (e && e.message) || ''; });
 }
+// An id for something made here, in the form the ledger takes: E, then capitals and digits.
+function xcNewId() {
+  var r = '';
+  for (var i = 0; i < 5; i++) r += Math.floor(Math.random() * 36).toString(36);
+  return ('E' + Date.now().toString(36) + r).toUpperCase();
+}
+// One purchase a picture showed, as the form a person checks it in.
+function xcDraft(r, who, created) {
+  return { kind: 'receipt', merchant: String(r.merchant || ''), date: String(r.date || xcToday(created)), total: Number(r.total) || 0, extra: Number(r.extra) || 0,
+    items: r.items || [], account: String(r.account || ''), who: who || '', note: String(r.note || ''), cash: r.cash === true,
+    pay: (r.pay && typeof r.pay === 'object') ? r.pay : null };
+}
 // A picture that is waiting gets read. Returns true when no more pictures should be tried in this pass.
+// A picture marked auto is read and saved by the sheet in one go, with nobody checking it in between: every purchase it
+// shows goes into the ledger marked as not checked, and the picture leaves this device. The others are read and wait
+// here to be checked, one item for each purchase the picture showed.
 function xcRead(db, conn, it, out) {
-  var blobs = it.blobs || [];
+  var blobs = it.blobs || [], auto = it.auto === true;
+  // Not yet time for its next try: it waits, and the pictures after it go ahead.
+  if (auto && it.wait && it.wait > Date.now() && it.wait < Date.now() + 7200000) {
+    out.retry = true; if (!out.retryAt || it.wait < out.retryAt) out.retryAt = it.wait;
+    return Promise.resolve(false);
+  }
   if (!blobs.length) {
     out.failed++; out.done[it.id] = { result: 'failed', message: '' };
     return xcUpdate(db, it.id, function (cur) { cur.state = 'failed'; cur.error = 'The picture is no longer on this device. Enter it by hand.'; }).then(function () { return false; });
@@ -140,31 +162,65 @@ function xcRead(db, conn, it, out) {
   return Promise.all(blobs.map(function (b) {
     return xcB64(b).then(function (d) { return { type: b.type || 'image/jpeg', data: d }; });
   })).then(function (imgs) {
-    return xcPost(conn, { action: 'scan', images: imgs, pictures: it.pics || 1, today: xcToday(it.created) }, XC.READ_MS);
+    if (!auto) return xcPost(conn, { action: 'scan', images: imgs, pictures: it.pics || 1, today: xcToday(it.created) }, XC.READ_MS);
+    return xcUsualWho(db).then(function (who) {
+      return xcPost(conn, { action: 'snap', id: it.id, images: imgs, pictures: it.pics || 1, today: xcToday(it.created), who: it.who || who || '', at: it.created || 0 }, XC.READ_MS);
+    });
   }).then(function (res) {
     var msg = String(res.message || '');
+    if (auto && res.ok && (res.result === 'snapped' || res.result === 'already')) {
+      var count = (res.saved && res.saved.length) || 0;
+      out.snapped += count; out.done[it.id] = { result: 'snapped', message: msg };
+      if (msg && out.said.length < 6) out.said.push(msg);
+      return xcDel(db, 'queue', it.id).then(function () {
+        return res.state ? xcPut(db, 'kv', { at: Date.now(), data: res.state }, 'state') : null;
+      }).then(function () { return false; });
+    }
+    // The script in the sheet is older and cannot do that yet: the picture is read the usual way and waits to be checked.
+    if (auto && res.error === 'bad_request') {
+      return xcUpdate(db, it.id, function (cur) { cur.auto = false; }).then(function () { it.auto = false; return xcRead(db, conn, it, out); });
+    }
     if (res.ok && res.receipt) {
-      out.read++; out.done[it.id] = { result: 'read', message: '' };
+      var extra = (res.more && res.more.length) ? res.more.slice(0, 11) : [];
+      out.read += 1 + extra.length; out.done[it.id] = { result: 'read', message: '' };
       return xcUsualWho(db).then(function (who) {
         return xcUpdate(db, it.id, function (cur) {
           if (cur.state !== 'read') return false;
-          var r = res.receipt;
-          cur.draft = { kind: 'receipt', merchant: String(r.merchant || ''), date: String(r.date || xcToday(cur.created)), total: Number(r.total) || 0, extra: Number(r.extra) || 0,
-            items: r.items || [], account: String(r.account || ''), who: who || '', note: String(r.note || ''), cash: r.cash === true,
-            pay: (r.pay && typeof r.pay === 'object') ? r.pay : null };
+          cur.draft = xcDraft(res.receipt, who, cur.created);
           cur.state = 'check'; cur.error = '';
+        }).then(function (kept) {
+          // The other purchases the same picture showed wait beside the first, each to be checked by itself.
+          if (!kept) return null;
+          var chain = Promise.resolve();
+          extra.forEach(function (r, k) {
+            chain = chain.then(function () {
+              return xcPut(db, 'queue', { id: xcNewId(), created: (it.created || Date.now()) + k + 1, kind: 'receipt', state: 'check', draft: xcDraft(r, who, it.created), tries: 0, error: '' });
+            });
+          });
+          return chain;
         });
       }).then(function () { return false; });
     }
     if (res.error === 'key' || res.error === 'not_set_up') { out.stop = 'key'; out.message = msg; return true; }
     if (res.error === 'busy' || res.error === 'server' || XC_SETUP[res.error]) {
       out.photoNote = msg || 'Receipts cannot be read right now.'; out.photoKind = res.error;
+      var again = 0;
       return xcUpdate(db, it.id, function (cur) {
         if (XC_SETUP[res.error]) { cur.error = msg; return; }
-        // A picture is not sent over and over: after three tries that got no answer it is left for the person.
+        // A picture is not sent over and over: after three tries that got no answer it is left for the person. One that
+        // saves itself has nobody waiting for it, so it gets more tries, further and further apart.
         cur.reads = (cur.reads || 0) + 1; cur.error = '';
-        if (cur.reads >= 3 && cur.state === 'read') { cur.state = 'failed'; cur.error = 'This picture could not be read after three tries. Try again later, or enter it by hand.'; out.failed++; }
-      }).then(function () { return true; });
+        if (cur.reads >= (auto ? XC.AUTO_WAITS.length + 1 : 3) && cur.state === 'read') {
+          cur.state = 'failed'; cur.wait = 0; out.failed++;
+          // Some of what it showed went into the ledger and some did not: the sheet's own words say which.
+          cur.error = (res.partial === true && msg) ? msg + ' Try again, or enter what is missing by hand.'
+            : auto ? 'This picture could not be read after several tries. Try again later, or enter it by hand.'
+            : 'This picture could not be read after three tries. Try again later, or enter it by hand.';
+        } else if (auto && cur.state === 'read') { cur.wait = Date.now() + XC.AUTO_WAITS[cur.reads - 1]; again = cur.wait; cur.error = msg; }
+      }).then(function () {
+        if (again) { out.retry = true; if (!out.retryAt || again < out.retryAt) out.retryAt = again; }
+        return true;
+      });
     }
     out.failed++; out.done[it.id] = { result: 'failed', message: msg };
     return xcUpdate(db, it.id, function (cur) {
@@ -174,9 +230,11 @@ function xcRead(db, conn, it, out) {
   }, function (e) { out.stop = (e && e.xc) || 'net'; out.message = (e && e.message) || ''; return true; });
 }
 // One pass over what is waiting: entries first (quick), then pictures (slow).
-// Returns { sent, read, choose, failed, left, stop, message, photoNote, photoKind, done: { id: { result, message } } }.
+// Returns { sent, read, snapped, said, choose, failed, left, stop, message, photoNote, photoKind, done: { id: { result, message } } }.
+// snapped: purchases that went into the ledger from pictures with nobody checking them; said: what the sheet said about each such picture;
+// retry: such a picture got no answer and is to be tried again without anyone asking, at the time retryAt at the earliest.
 function xcFlush(db, onStep) {
-  var out = { sent: 0, read: 0, choose: 0, failed: 0, left: 0, stop: '', message: '', photoNote: '', photoKind: '', done: {} };
+  var out = { sent: 0, read: 0, snapped: 0, said: [], choose: 0, failed: 0, left: 0, stop: '', message: '', photoNote: '', photoKind: '', retry: false, retryAt: 0, done: {} };
   var conn = null;
   function step() { if (onStep) { try { onStep(); } catch (e) {} } }
   function pass(ids, i, state) {
@@ -208,6 +266,7 @@ function xcSummary(out) {
   var got = [];
   if (out.sent) got.push(out.sent === 1 ? '1 entry from this phone went to the ledger.' : out.sent + ' entries from this phone went to the ledger.');
   if (out.read) got.push(out.read === 1 ? '1 receipt was read and is ready to check.' : out.read + ' receipts were read and are ready to check.');
+  if (out.said && out.said.length) got.push(out.said.join(' ').slice(0, 400));
   if (out.choose) got.push(out.choose === 1 ? '1 entry needs your choice below.' : out.choose + ' entries need your choice below.');
   if (out.failed) got.push(out.failed === 1 ? '1 could not be saved or read: see below.' : out.failed + ' could not be saved or read: see below.');
   return got.join(' ');
@@ -287,8 +346,8 @@ self.addEventListener('sync', function (e) {
       db.close();
       // An open page shows what happened, the same way as when it sends things itself.
       return tell({ type: 'expenses-flushed', text: xcSummary(out), plain: !(out.failed || out.choose), stop: out.stop, message: out.message,
-        photoNote: XC_SETUP[out.photoKind] ? out.photoNote : '' })
-        .then(function () { if (out.left && (out.stop === 'net' || out.stop === 'busy')) throw new Error('not yet'); });
+        photoNote: (XC_SETUP[out.photoKind] || out.retry) ? out.photoNote : '', soft: !XC_SETUP[out.photoKind] && out.retry === true })
+        .then(function () { if (out.left && (out.stop === 'net' || out.stop === 'busy' || out.retry)) throw new Error('not yet'); });
     });
   }));
 });

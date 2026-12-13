@@ -75,6 +75,12 @@ button{touch-action:manipulation}
 .pill{font-size:.78rem;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid var(--line);white-space:nowrap}
 .pill.over{color:var(--bad);border-color:var(--bad)} .pill.near{color:var(--warn);border-color:var(--warn)}
 .pill.prov{color:var(--accent);border-color:var(--accent)} .pill.pend{color:var(--warn);border-color:var(--warn)} .pill.post{color:var(--muted)}
+/* Read from a picture and saved with nobody checking it yet: a dashed outline, wherever such an entry is shown. */
+.pill.pic{color:var(--warn);border-color:var(--warn);border-style:dashed}
+button.pill{background:none;font-family:inherit;line-height:inherit;cursor:pointer}
+.ent .s{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+.auto{padding:2px 2px 0;cursor:pointer} .auto input{width:18px;height:18px;flex:none;accent-color:var(--accent)}
+.hint.on{display:block}
 
 .actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .act{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:14px;border-radius:12px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer;text-align:left;min-height:76px}
@@ -197,6 +203,8 @@ button.ent:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
   </label>
   <button class="act alt" id="quickBtn" type="button"><strong>Quick entry</strong><span>Type what you bought</span></button>
 </section>
+<label class="check auto" id="autoRow" hidden><input type="checkbox" id="autoBox"><span>Save pictures without checking them first</span></label>
+<p class="hint" id="autoHint" hidden>Each picture is read and saved by itself, and one picture can hold several receipts or payments. What is saved this way is marked "Not checked" until you have looked at it.</p>
 <p class="hint" id="pasteHint">On a computer you can also paste a screenshot (Ctrl+V) or drop a picture anywhere on this page.</p>
 <div class="notice" id="notice" role="status" hidden></div>
 
@@ -220,6 +228,7 @@ button.ent:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
   <ul>
     <li id="installLine">To put this on your home screen, open the browser menu and choose Install app (on some phones: Add to Home screen, then Install).</li>
     <li>It opens without a connection. Entries and receipt pictures made while offline wait on this phone and go to the ledger when the connection is back.</li>
+    <li>With "Save pictures without checking them first" switched on, a picture is read and saved by itself, even if you close the app right after taking it. One picture can hold several receipts or a list of payments. Each entry made this way is marked "Not checked" until you open it and mark it as checked.</li>
     <li>Once installed, a screenshot can be sent here from any app: tap Share and pick Expenses.</li>
   </ul>
   <label class="f" id="ownerRow" hidden>Entries from this phone start with<select id="ownerSel"></select></label>
@@ -636,7 +645,17 @@ function receiptLines(items, extra, total) {
 
 // ---- Looking at a purchase that is already in the ledger, and changing it ----
 // A note in "Needs review" that the hub wrote itself, as opposed to one a person typed.
-function isHubFlag(s) { s = String(s || ''); return s.indexOf('Check: ') === 0 || s.indexOf('Email: ') === 0; }
+function isHubFlag(s) { s = String(s || ''); return s.indexOf('Check: ') === 0 || s.indexOf('Email: ') === 0 || s.indexOf('Photo: ') === 0; }
+// A purchase that was read from a picture and saved with nobody looking at it first says so in its Receipt column, until a
+// person has checked it: in the app (saving it there is the check) or by changing that cell in the sheet.
+var PHOTO_UNCHECKED = 'Photo, not checked', PHOTO_CHECKED = 'Photo, checked';
+function isUnchecked(receipt) {
+  return String(receipt === null || receipt === undefined ? '' : receipt).replace(/\s+/g, ' ').trim().toLowerCase() === PHOTO_UNCHECKED.toLowerCase();
+}
+function purchaseUnchecked(p) {
+  for (var i = 0; i < ((p && p.rows) || []).length; i++) if (isUnchecked(p.rows[i].receipt)) return true;
+  return false;
+}
 // How a line of a purchase is pointed at: by its Row ID, or by its place in the sheet while it has none.
 function lineId(r) { return r.rowId || ('#' + r.row); }
 // A short fingerprint of everything a change would replace. If it differs from the one a person was shown, the purchase
@@ -668,9 +687,11 @@ function purchaseView(p) {
     lines.push({ id: lineId(r), category: String(r.category || ''), amount: hasNum(r.amount) ? Number(r.amount) : 0,
       base: hasNum(r.base) ? Number(r.base) : null, extra: hasNum(r.extra) ? Number(r.extra) : null, items: String(r.items || '') });
   }
-  return { id: p.id, mark: purchaseMark(p), merchant: p.merchant || '', total: p.total, date: p.date || '', cats: cats, who: p.who || '',
+  var view = { id: p.id, mark: purchaseMark(p), merchant: p.merchant || '', total: p.total, date: p.date || '', cats: cats, who: p.who || '',
     status: p.status || '', account: p.account || '', note: String(first.note || ''), source: String(p.source || ''), bank: !!p.bankId,
     posted: String(first.postedDate || ''), entered: String(first.enteredAt || ''), review: review, lines: lines };
+  if (purchaseUnchecked(p)) view.unchecked = true;         // read from a picture and saved with nobody checking it yet
+  return view;
 }
 // A change a person makes to a purchase that is already in the ledger.
 // p: the purchase, as groupPurchases gives it.
@@ -756,6 +777,8 @@ function planEdit(p, e, accounts, now) {
     date = e.date;
   }
   var moved = acct !== (first.account || ''), pid = first.purchaseId || newId('P');
+  // A person saving it is the check a picture that was read by itself was waiting for.
+  var slip = purchaseUnchecked(p) ? PHOTO_CHECKED : (first.receipt || '');
   function counted(name) {
     var a = (accounts && Object.prototype.hasOwnProperty.call(accounts, name)) ? accounts[name] : null;
     return (a && a.counts === false) ? 'No' : 'Yes';
@@ -766,7 +789,7 @@ function planEdit(p, e, accounts, now) {
     var own = old ? String(old.needsReview || '') : '';
     var row = { date: date, merchant: e.merchant, amount: ln2.amount, category: ln2.category, note: e.note, who: e.who, account: acct, status: status,
       source: like.source || first.source || 'Typed in sheet', inBudget: moved ? counted(acct) : (like.inBudget || first.inBudget || counted(acct)),
-      purchaseId: pid, purchaseTotal: total, bankId: first.bankId || '', postedDate: first.postedDate || '', receipt: first.receipt || '',
+      purchaseId: pid, purchaseTotal: total, bankId: first.bankId || '', postedDate: first.postedDate || '', receipt: slip,
       // Someone has just looked at it, which is what the hub's own notes ask for. A note a person typed stays.
       needsReview: (own && !isHubFlag(own)) ? own : '', enteredAt: like.enteredAt || first.enteredAt || now, updatedAt: now,
       rowId: (old && old.rowId) ? old.rowId : newId('R'), base: ln2.base, extra: null, items: ln2.items };
@@ -793,7 +816,9 @@ function newId(prefix) {
 </script>
 <script>
 // ===== Shared by the page and the background worker: what is kept on this device, and sending it when there is a connection =====
-var XC = { DB: 'expenses-capture', LOCK: 'expenses-flush', TAG: 'expenses-flush', SEND_MS: 45000, READ_MS: 150000 };
+var XC = { DB: 'expenses-capture', LOCK: 'expenses-flush', TAG: 'expenses-flush', SEND_MS: 45000, READ_MS: 150000,
+  // A picture that saves itself and got no answer is tried again by itself: this long after each try, and no more often.
+  AUTO_WAITS: [20000, 120000, 600000, 1800000] };
 // Problems with reading pictures that waiting will not fix: the sheet has to be set up first.
 var XC_SETUP = { no_reading_key: 1, reading_key: 1, reading_credit: 1, reading_setup: 1 };
 
@@ -917,9 +942,29 @@ function xcSend(db, conn, it, out) {
     return xcUpdate(db, it.id, function (cur) { cur.state = 'failed'; cur.error = msg || 'The ledger did not accept this entry.'; cur.tries = 0; });
   }, function (e) { out.stop = (e && e.xc) || 'net'; out.message = (e && e.message) || ''; });
 }
+// An id for something made here, in the form the ledger takes: E, then capitals and digits.
+function xcNewId() {
+  var r = '';
+  for (var i = 0; i < 5; i++) r += Math.floor(Math.random() * 36).toString(36);
+  return ('E' + Date.now().toString(36) + r).toUpperCase();
+}
+// One purchase a picture showed, as the form a person checks it in.
+function xcDraft(r, who, created) {
+  return { kind: 'receipt', merchant: String(r.merchant || ''), date: String(r.date || xcToday(created)), total: Number(r.total) || 0, extra: Number(r.extra) || 0,
+    items: r.items || [], account: String(r.account || ''), who: who || '', note: String(r.note || ''), cash: r.cash === true,
+    pay: (r.pay && typeof r.pay === 'object') ? r.pay : null };
+}
 // A picture that is waiting gets read. Returns true when no more pictures should be tried in this pass.
+// A picture marked auto is read and saved by the sheet in one go, with nobody checking it in between: every purchase it
+// shows goes into the ledger marked as not checked, and the picture leaves this device. The others are read and wait
+// here to be checked, one item for each purchase the picture showed.
 function xcRead(db, conn, it, out) {
-  var blobs = it.blobs || [];
+  var blobs = it.blobs || [], auto = it.auto === true;
+  // Not yet time for its next try: it waits, and the pictures after it go ahead.
+  if (auto && it.wait && it.wait > Date.now() && it.wait < Date.now() + 7200000) {
+    out.retry = true; if (!out.retryAt || it.wait < out.retryAt) out.retryAt = it.wait;
+    return Promise.resolve(false);
+  }
   if (!blobs.length) {
     out.failed++; out.done[it.id] = { result: 'failed', message: '' };
     return xcUpdate(db, it.id, function (cur) { cur.state = 'failed'; cur.error = 'The picture is no longer on this device. Enter it by hand.'; }).then(function () { return false; });
@@ -927,31 +972,65 @@ function xcRead(db, conn, it, out) {
   return Promise.all(blobs.map(function (b) {
     return xcB64(b).then(function (d) { return { type: b.type || 'image/jpeg', data: d }; });
   })).then(function (imgs) {
-    return xcPost(conn, { action: 'scan', images: imgs, pictures: it.pics || 1, today: xcToday(it.created) }, XC.READ_MS);
+    if (!auto) return xcPost(conn, { action: 'scan', images: imgs, pictures: it.pics || 1, today: xcToday(it.created) }, XC.READ_MS);
+    return xcUsualWho(db).then(function (who) {
+      return xcPost(conn, { action: 'snap', id: it.id, images: imgs, pictures: it.pics || 1, today: xcToday(it.created), who: it.who || who || '', at: it.created || 0 }, XC.READ_MS);
+    });
   }).then(function (res) {
     var msg = String(res.message || '');
+    if (auto && res.ok && (res.result === 'snapped' || res.result === 'already')) {
+      var count = (res.saved && res.saved.length) || 0;
+      out.snapped += count; out.done[it.id] = { result: 'snapped', message: msg };
+      if (msg && out.said.length < 6) out.said.push(msg);
+      return xcDel(db, 'queue', it.id).then(function () {
+        return res.state ? xcPut(db, 'kv', { at: Date.now(), data: res.state }, 'state') : null;
+      }).then(function () { return false; });
+    }
+    // The script in the sheet is older and cannot do that yet: the picture is read the usual way and waits to be checked.
+    if (auto && res.error === 'bad_request') {
+      return xcUpdate(db, it.id, function (cur) { cur.auto = false; }).then(function () { it.auto = false; return xcRead(db, conn, it, out); });
+    }
     if (res.ok && res.receipt) {
-      out.read++; out.done[it.id] = { result: 'read', message: '' };
+      var extra = (res.more && res.more.length) ? res.more.slice(0, 11) : [];
+      out.read += 1 + extra.length; out.done[it.id] = { result: 'read', message: '' };
       return xcUsualWho(db).then(function (who) {
         return xcUpdate(db, it.id, function (cur) {
           if (cur.state !== 'read') return false;
-          var r = res.receipt;
-          cur.draft = { kind: 'receipt', merchant: String(r.merchant || ''), date: String(r.date || xcToday(cur.created)), total: Number(r.total) || 0, extra: Number(r.extra) || 0,
-            items: r.items || [], account: String(r.account || ''), who: who || '', note: String(r.note || ''), cash: r.cash === true,
-            pay: (r.pay && typeof r.pay === 'object') ? r.pay : null };
+          cur.draft = xcDraft(res.receipt, who, cur.created);
           cur.state = 'check'; cur.error = '';
+        }).then(function (kept) {
+          // The other purchases the same picture showed wait beside the first, each to be checked by itself.
+          if (!kept) return null;
+          var chain = Promise.resolve();
+          extra.forEach(function (r, k) {
+            chain = chain.then(function () {
+              return xcPut(db, 'queue', { id: xcNewId(), created: (it.created || Date.now()) + k + 1, kind: 'receipt', state: 'check', draft: xcDraft(r, who, it.created), tries: 0, error: '' });
+            });
+          });
+          return chain;
         });
       }).then(function () { return false; });
     }
     if (res.error === 'key' || res.error === 'not_set_up') { out.stop = 'key'; out.message = msg; return true; }
     if (res.error === 'busy' || res.error === 'server' || XC_SETUP[res.error]) {
       out.photoNote = msg || 'Receipts cannot be read right now.'; out.photoKind = res.error;
+      var again = 0;
       return xcUpdate(db, it.id, function (cur) {
         if (XC_SETUP[res.error]) { cur.error = msg; return; }
-        // A picture is not sent over and over: after three tries that got no answer it is left for the person.
+        // A picture is not sent over and over: after three tries that got no answer it is left for the person. One that
+        // saves itself has nobody waiting for it, so it gets more tries, further and further apart.
         cur.reads = (cur.reads || 0) + 1; cur.error = '';
-        if (cur.reads >= 3 && cur.state === 'read') { cur.state = 'failed'; cur.error = 'This picture could not be read after three tries. Try again later, or enter it by hand.'; out.failed++; }
-      }).then(function () { return true; });
+        if (cur.reads >= (auto ? XC.AUTO_WAITS.length + 1 : 3) && cur.state === 'read') {
+          cur.state = 'failed'; cur.wait = 0; out.failed++;
+          // Some of what it showed went into the ledger and some did not: the sheet's own words say which.
+          cur.error = (res.partial === true && msg) ? msg + ' Try again, or enter what is missing by hand.'
+            : auto ? 'This picture could not be read after several tries. Try again later, or enter it by hand.'
+            : 'This picture could not be read after three tries. Try again later, or enter it by hand.';
+        } else if (auto && cur.state === 'read') { cur.wait = Date.now() + XC.AUTO_WAITS[cur.reads - 1]; again = cur.wait; cur.error = msg; }
+      }).then(function () {
+        if (again) { out.retry = true; if (!out.retryAt || again < out.retryAt) out.retryAt = again; }
+        return true;
+      });
     }
     out.failed++; out.done[it.id] = { result: 'failed', message: msg };
     return xcUpdate(db, it.id, function (cur) {
@@ -961,9 +1040,11 @@ function xcRead(db, conn, it, out) {
   }, function (e) { out.stop = (e && e.xc) || 'net'; out.message = (e && e.message) || ''; return true; });
 }
 // One pass over what is waiting: entries first (quick), then pictures (slow).
-// Returns { sent, read, choose, failed, left, stop, message, photoNote, photoKind, done: { id: { result, message } } }.
+// Returns { sent, read, snapped, said, choose, failed, left, stop, message, photoNote, photoKind, done: { id: { result, message } } }.
+// snapped: purchases that went into the ledger from pictures with nobody checking them; said: what the sheet said about each such picture;
+// retry: such a picture got no answer and is to be tried again without anyone asking, at the time retryAt at the earliest.
 function xcFlush(db, onStep) {
-  var out = { sent: 0, read: 0, choose: 0, failed: 0, left: 0, stop: '', message: '', photoNote: '', photoKind: '', done: {} };
+  var out = { sent: 0, read: 0, snapped: 0, said: [], choose: 0, failed: 0, left: 0, stop: '', message: '', photoNote: '', photoKind: '', retry: false, retryAt: 0, done: {} };
   var conn = null;
   function step() { if (onStep) { try { onStep(); } catch (e) {} } }
   function pass(ids, i, state) {
@@ -995,6 +1076,7 @@ function xcSummary(out) {
   var got = [];
   if (out.sent) got.push(out.sent === 1 ? '1 entry from this phone went to the ledger.' : out.sent + ' entries from this phone went to the ledger.');
   if (out.read) got.push(out.read === 1 ? '1 receipt was read and is ready to check.' : out.read + ' receipts were read and are ready to check.');
+  if (out.said && out.said.length) got.push(out.said.join(' ').slice(0, 400));
   if (out.choose) got.push(out.choose === 1 ? '1 entry needs your choice below.' : out.choose + ' entries need your choice below.');
   if (out.failed) got.push(out.failed === 1 ? '1 could not be saved or read: see below.' : out.failed + ' could not be saved or read: see below.');
   return got.join(' ');
@@ -1005,8 +1087,8 @@ function xcSummary(out) {
 <script>
 (function(){
 'use strict';
-var VERSION='1.0-82c29b4c', WAITED={}, RECENT_SHOWN=12;
-var st={db:null,conn:null,state:null,stateAt:0,owner:'',askOwner:false,queue:[],draft:null,editing:'',busy:false,flushing:false,again:false,flushWait:null,budgetOpen:'',
+var VERSION='1.0-3379bfa2', WAITED={}, RECENT_SHOWN=12;
+var st={db:null,conn:null,state:null,stateAt:0,owner:'',askOwner:false,auto:false,marking:false,queue:[],draft:null,editing:'',busy:false,flushing:false,again:false,flushWait:null,budgetOpen:'',
   link:'',linkMsg:'',loading:false,install:null,thumbs:{},fails:0,retryTimer:0,confirm:'',confirmTimer:0,reconnect:false,update:false};
 function $(id){return document.getElementById(id);}
 function h(tag,attrs,kids){
@@ -1169,8 +1251,11 @@ function renderConn(){
   }
   $('conn').setAttribute('data-s',s); $('connText').textContent=t;
 }
+// What came from pictures and has not been checked by anyone: how many, and the entries themselves.
+function unchecked(){ var u=st.state&&st.state.unchecked; return (u&&u.list&&Number(u.count)>0)?u:null; }
 function renderMonth(){
   var info=st.state&&st.state.month, f=$('monthFlags'); f.textContent='';
+  if(info) info.unchecked=unchecked();          // listed with the month's groups, where a tap opens one to check it
   renderBudget(info||null);          // the groups and their categories, when the sheet's script sends them
   if(!info){ $('monthSub').textContent=online()?'Waiting for the ledger':'Shown after the first connection'; return; }
   $('monthLabel').textContent=info.month?info.month+' so far':'This month';
@@ -1184,6 +1269,11 @@ function renderMonth(){
   if(mine) f.appendChild(h('span',{class:'pill pend',text:mine+' on this phone, not in the ledger yet'}));
   if(st.state.waiting) f.appendChild(h('span',{class:'pill prov',text:st.state.waiting+' waiting for the bank'}));
   if(st.state.review) f.appendChild(h('span',{class:'pill near',text:st.state.review+' to review in the sheet'}));
+  // What came from pictures has a line of its own above the groups, which opens the list. Where the sheet sends no
+  // groups to draw that line with, a label here says it instead, and a tap on it opens the first of them.
+  var pics=unchecked();
+  if(pics&&!$('picLine')) f.appendChild(h('button',{class:'pill pic',type:'button',id:'picPill',text:pics.count+(pics.count===1?' from a picture, not checked':' from pictures, not checked'),
+    onclick:function(){ openPic(pics.list[0]); }}));
 }
 function renderTiles(){
   var ready=cats().length>0;
@@ -1192,6 +1282,18 @@ function renderTiles(){
   var off=st.state&&st.state.photos===false;
   $('camHint').textContent=!ready?'After the first connection':(off?'Reading is not set up in the sheet yet':(online()?'Opens the camera':'Read when you are back online'));
   $('fileHint').textContent=!ready?'After the first connection':'Or any saved picture of a receipt';
+  // Offered only when the script in the sheet can read a picture and save it in one go.
+  var can=canAuto(); $('autoRow').hidden=!can; $('autoBox').checked=can&&st.auto;
+  var hint=$('autoHint'); hint.hidden=!(can&&st.auto); hint.className='hint'+(can&&st.auto?' on':'');
+}
+function canAuto(){ return !!(st.state&&st.state.snap===true&&st.state.photos!==false&&cats().length); }
+function autoOn(){ return st.auto&&canAuto(); }
+async function setAuto(on){
+  st.auto=!!on;
+  try{ await xcPut(st.db,'kv',st.auto,'auto'); }catch(e){}
+  renderTiles();
+  note(st.auto?'From now on a picture is read and saved by itself. You do not have to wait for it, and what it saves is marked "Not checked" until you look at it.'
+    :'From now on a picture waits for you to check it before it is saved.','good');
 }
 function renderRecent(){
   var box=$('recent'), list=st.state&&st.state.recent?st.state.recent:null, more=$('moreBtn'); box.textContent=''; more.hidden=true;
@@ -1205,7 +1307,7 @@ function renderRecent(){
     var label=p.status==='Provisional'?'Waiting for bank':(p.status||'Entered');
     box.appendChild(h('button',{class:'ent',type:'button',onclick:function(){ openRecent(i); }},[
       h('span',{class:'m',text:p.merchant||'(no merchant)'}), h('span',{class:'a num',text:money(p.total)}),
-      h('span',{class:'d',text:detail}), h('span',{class:'s'},[h('span',{class:'pill '+cls,text:label})])]));
+      h('span',{class:'d',text:detail}), h('span',{class:'s'},[p.unchecked?h('span',{class:'pill pic',text:'Not checked'}):null,h('span',{class:'pill '+cls,text:label})])]));
   });
 }
 function renderFoot(){
@@ -1231,7 +1333,7 @@ function renderQueue(){
     var d=it.draft, working=st.flushing&&online(), open=st.editing===it.id;
     if(it.state==='send'||it.state==='read') sendable++;
     var title=d&&d.merchant?d.merchant:(it.kind==='receipt'?'Receipt picture':'Quick entry');
-    var label=open?'Open above':(it.state==='read'&&working?'Being read':(it.state==='send'&&working?'Sending':(it.state==='failed'&&!d?'Could not be read':Q_LABEL[it.state]||'')));
+    var label=open?'Open above':(it.state==='read'&&working?(it.auto?'Being read and saved':'Being read'):(it.state==='send'&&working?'Sending':(it.state==='failed'&&!d?'Could not be read':(it.state==='read'&&it.auto?'Waiting to be read and saved':Q_LABEL[it.state]||''))));
     var sub=prettyDate(d&&d.date?d.date:isoFromDate(new Date(it.created||Date.now())))+' · '+label;
     var thumb;
     if(it.blobs&&it.blobs[0]){ var u=st.thumbs[it.id]||''; if(!u){ try{ u=URL.createObjectURL(it.blobs[0]); }catch(e){ u=''; } } if(u) keep[it.id]=u;
@@ -1293,13 +1395,22 @@ function formButtons(saveId){
 
 /* ---------- receipt ---------- */
 // A long receipt is cut into overlapping pieces so the small print stays readable.
+// How far a picture is scaled down before it is sent: to the largest size the reader takes in whole, which is 2,576
+// pixels on the longer side and 4,784 squares of 28 pixels (the high-resolution limit of the current Claude models).
+// Small print stays readable that way when one picture shows several receipts. A model with a lower limit scales the
+// picture down itself. Never scaled up.
+function fitScale(w,h){
+  var sc=Math.min(1,2576/Math.max(w,h,1));
+  for(var k=0;k<60&&Math.ceil(w*sc/28)*Math.ceil(h*sc/28)>4784;k++) sc*=0.98;
+  return sc;
+}
 async function tiles(file,maxCount){
   try{
     var bmp=await createImageBitmap(file), w=bmp.width, hgt=bmp.height;
     var n=Math.min(maxCount||1, hgt/w>4?3:(hgt/w>2.2?2:1)), out=[], step=hgt/n, lap=n>1?hgt*0.04:0;
     for(var i=0;i<n;i++){
       var top=Math.max(0,Math.round(i*step-lap)), bottom=Math.min(hgt,Math.round((i+1)*step+lap)), th=bottom-top;
-      var sc=Math.min(1,1568/Math.max(w,th)), c=document.createElement('canvas');
+      var sc=fitScale(w,th), c=document.createElement('canvas');
       c.width=Math.max(1,Math.round(w*sc)); c.height=Math.max(1,Math.round(th*sc));
       c.getContext('2d').drawImage(bmp,0,top,w,th,0,0,c.width,c.height);
       var blob=await new Promise(function(res){ c.toBlob(res,'image/jpeg',0.88); });
@@ -1319,23 +1430,47 @@ async function onScan(list){
   if(!st.conn||!cats().length){ note('Connect this phone to your ledger first.','bad'); return; }
   var pics=files.filter(isPicture);
   if(!pics.length){ note('That file is not a picture. Take a screenshot of it, or photograph it, and send that instead.','bad'); return; }
-  var aside=pics.length>3?'Only the first 3 pictures were kept.':(pics.length<files.length?'Files that are not pictures were skipped.':'');
-  pics=pics.slice(0,3);
+  // Up to three pictures are read together. When pictures save themselves, more can be picked at once: every three
+  // of them (in the order they were picked) are read together, and each such group is saved by itself.
+  var auto=autoOn(), most=auto?12:3;
+  var aside=pics.length>most?'Only the first '+most+' pictures were kept.':(pics.length<files.length?'Files that are not pictures were skipped.':'');
+  pics=pics.slice(0,most);
   if(st.editing||st.draft) await closeWork();
   st.busy=true; note(''); busy(pics.length>1?'Getting '+pics.length+' pictures ready':'Getting the picture ready');
-  var id='';
+  var id='', made=0;
   try{
-    var imgs=[];
-    if(pics.length===1) imgs=await tiles(pics[0],3);
-    else for(i=0;i<pics.length;i++) imgs=imgs.concat(await tiles(pics[i],1));
-    if(!imgs.length){ hideWork(); note('That picture could not be opened on this phone. Take it again, or take a screenshot of it and upload the screenshot.','bad'); st.busy=false; return; }
-    id=newId('E');
-    await xcPut(st.db,'queue',{id:id,created:Date.now(),kind:'receipt',state:'read',blobs:imgs,pics:pics.length,tries:0,error:''});
+    for(var g=0;g<pics.length;g+=3){
+      var set=pics.slice(g,g+3), imgs=[];
+      if(set.length===1) imgs=await tiles(set[0],3);
+      else for(i=0;i<set.length;i++) imgs=imgs.concat(await tiles(set[i],1));
+      if(!imgs.length) continue;
+      id=newId('E');
+      var item={id:id,created:Date.now()+made,kind:'receipt',state:'read',blobs:imgs,pics:set.length,tries:0,error:''};
+      if(auto){ item.auto=true; item.who=usual(); }
+      await xcPut(st.db,'queue',item); made++;
+    }
+    if(!made){ hideWork(); note('That picture could not be opened on this phone. Take it again, or take a screenshot of it and upload the screenshot.','bad'); st.busy=false; return; }
     await loadQueue(); render();
-  }catch(e){ hideWork(); note('The picture could not be kept on this phone ('+String((e&&e.message)||e).slice(0,100)+').','bad'); st.busy=false; return; }
+  }catch(e){
+    hideWork(); st.busy=false;
+    note((made?'Not every picture could be kept on this phone':'The picture could not be kept on this phone')+' ('+String((e&&e.message)||e).slice(0,100)+').','bad');
+    // What was kept before it went wrong still goes on its way.
+    if(made){ try{ await loadQueue(); render(); }catch(e2){} if(auto){ requestSync(); if(online()) flush(true); } }
+    return;
+  }
   st.busy=false;
+  if(auto){ hideWork(); goAlone(pics.length>1,aside); return; }
   await readNow(id);
   if(aside&&$('notice').hidden) note(aside);
+}
+// A picture that saves itself: nothing to wait for. It is sent in the background, by this page while it is open and by
+// the browser itself if the app is closed first, and what it saved shows in the lists when it is done.
+function goAlone(many,aside){
+  var what=many?'The pictures are':'The picture is';
+  note((online()?what+' being read and will be saved without waiting for you. Take the next one whenever you like.'
+    :'Kept on this phone. '+what+' read and saved when you are back online.')+(aside?' '+aside:''),'good');
+  requestSync();
+  if(online()) flush();
 }
 // Waits for a picture to be read, then opens it for checking. Without a connection it stays in the list.
 async function readNow(id){
@@ -1565,7 +1700,7 @@ function openEntry(v,can,why){
   var cash=v.status==='Cash'||v.account==='Cash';
   st.draft={kind:'entry',can:!!can&&lines.length>0,why:why||'',id:v.id||'',mark:v.mark||'',merchant:v.merchant||'',date:v.date||'',total:Number(v.total)||0,lines:lines,
     cats:v.cats||[],account:cash?'':(v.account||''),cash:cash,who:v.who||'',note:v.note||'',bank:!!v.bank,status:v.status||'',source:v.source||'',
-    entered:v.entered||'',posted:v.posted||'',review:v.review||''};
+    entered:v.entered||'',posted:v.posted||'',review:v.review||'',unchecked:v.unchecked===true};
   note(''); renderEntry();
 }
 // The lines as they will be saved. With one line it is the whole total. With several, a difference between the lines and
@@ -1600,8 +1735,10 @@ function fillEntry(){
   if(text) box.appendChild(h('span',{class:'gap',text:text}));
 }
 function renderEntry(){
-  var d=st.draft, status=entryStatus(d), check=String(d.review||'').replace(/^(Check|Email): /,'');
+  var d=st.draft, status=entryStatus(d), check=String(d.review||'').replace(/^(Check|Email|Photo): /,'');
+  // Read from a picture and saved with nobody looking at it: saving it from here is the check, and takes the label away.
   var head=[h('h2',{text:'In the ledger'}), status?h('p',{class:'aside',id:'enStatus',text:status}):null,
+    d.unchecked?h('div',{class:'notice',id:'enPhoto',text:'Read from a picture and saved without anyone checking it. Look it over, change what is wrong, then mark it as checked.'}):null,
     check?h('div',{class:'notice',id:'enReview',text:'To check: '+check}):null];
   if(!d.can){
     // Nothing can be changed from here: what is known is listed.
@@ -1663,7 +1800,7 @@ function renderEntry(){
     h('div',{class:'row wide'},[field('Paid with',acct),field('Who',who)]),
     field('Note',nt),
     d.bank?null:h('label',{class:'check'},[cash,'Paid in cash']),
-    h('div',{class:'btns'},[h('button',{class:'btn go',type:'button',id:'enSave',text:'Save changes',onclick:entrySave}),
+    h('div',{class:'btns'},[h('button',{class:'btn go',type:'button',id:'enSave',text:d.unchecked?'Save and mark as checked':'Save changes',onclick:entrySave}),
       h('button',{class:'btn',type:'button',id:'enClose',text:'Close',onclick:entryClose})])
   ]));
   drawLines(); fillEntry();
@@ -1682,9 +1819,10 @@ function entryRequest(d){
 /* ---------- the month's budget, group by group ---------- */
 // The same in the page inside Claude and in the phone app. info is what the Budget tab of the sheet says: { budget, spent,
 // cats: [{ name, group, budget, spent, status }], open (spent with no category yet), day and days (how far into the month
-// today is), warn, todo: { count, list } (the entries of this month that still need a category) }. A page supplies the
-// places to draw in (monthPace, monthTick, monthGroups and monthCats) and, if a tap on one of those entries is to open
-// it, a function openTodo(entry).
+// today is), warn, todo: { count, list } (the entries of this month that still need a category), unchecked: { count, list }
+// (entries read from pictures that nobody has checked, of any month; a page that has none leaves it out) }. A page supplies
+// the places to draw in (monthPace, monthTick, monthGroups and monthCats) and, if a tap on one of those entries is to open
+// it, the functions openTodo(entry) and openPic(entry).
 // The groups in the order of the Budget tab, each with its categories. A group's budget is the sum of the budgets its
 // categories have (null when none has one); its spent counts every category, as the By group table of the sheet does.
 function budgetGroups(info){
@@ -1710,7 +1848,8 @@ function budgetState(spent,budget,status,warn){
 function budgetBar(state,extra){ var b=h('b',{class:state.cls}); b.style.width=state.pct+'%'; return h('span',{class:'bar'+(extra?' '+extra:''),'aria-hidden':'true'},[b]); }
 // Draws the groups (a tap opens one, and shows its categories under the groups) and says how far into the month today is.
 // Above the groups stands what has no category yet: a tap lists those entries, and a tap on one opens it to choose.
-// What is open is kept in st.budgetOpen: a group's name, '*' for every category, '?' for what has no category, '' for nothing.
+// What is open is kept in st.budgetOpen: a group's name, '*' for every category, '?' for what has no category, '!' for what
+// came from pictures and nobody has checked (info.unchecked: { count, list }, when a page supplies it), '' for nothing.
 function renderBudget(info){
   var box=$('monthGroups'), det=$('monthCats'), pace=$('monthPace'), tick=$('monthTick');
   if(!box||!det) return;
@@ -1725,11 +1864,18 @@ function renderBudget(info){
     words.push((marked?'The mark is today, day ':'Day ')+info.day+' of '+info.days+'.');
   }
   var groups=budgetGroups(info), open=st.budgetOpen||'', todo=info.todo&&info.todo.list?info.todo:null, left=todo?Number(todo.count)||0:0;
+  var pics=info.unchecked&&info.unchecked.list?info.unchecked:null, waiting=pics?Number(pics.count)||0:0;
   if(open==='?'&&!left){ open=''; st.budgetOpen=''; }            // the last one was settled: the list closes, and stays closed when new ones come
+  if(open==='!'&&!waiting){ open=''; st.budgetOpen=''; }
   // Without the groups there is no place for it, so it is said in words.
   if(info.open>0&&!(groups.length&&todo)) words.push(money0(info.open)+' spent has no category yet.');
   if(pace&&words.length){ pace.textContent=words.join(' '); pace.hidden=false; }
   if(!groups.length) return;
+  if(waiting>0){
+    box.appendChild(h('button',{class:'grp todo pic',type:'button',id:'picLine','aria-expanded':open==='!'?'true':'false','aria-controls':'monthCats',
+      onclick:function(){ st.budgetOpen=(st.budgetOpen==='!')?'':'!'; renderBudget(info); }},
+      [h('span',{class:'gn',text:'From pictures, not checked'}),h('span',{class:'gv num',text:waiting+(waiting===1?' entry':' entries')})]));
+  }
   if(todo&&(left>0||info.open>0)){
     box.appendChild(h('button',{class:'grp todo',type:'button','aria-expanded':open==='?'?'true':'false','aria-controls':'monthCats',disabled:!left,
       onclick:function(){ st.budgetOpen=(st.budgetOpen==='?')?'':'?'; renderBudget(info); }},
@@ -1744,6 +1890,30 @@ function renderBudget(info){
   box.appendChild(h('button',{class:'link gall',type:'button','aria-expanded':open==='*'?'true':'false','aria-controls':'monthCats',text:open==='*'?'Hide the categories':'Show every category',
     onclick:function(){ st.budgetOpen=(st.budgetOpen==='*')?'':'*'; renderBudget(info); }}));
   box.hidden=false;
+  if(open==='!'&&waiting>0){
+    var canPic=typeof openPic==='function', plist=h('div',{class:'list'});
+    det.appendChild(h('h3',null,[h('span',{text:'From pictures, not checked'}),h('span',{class:'hint2',text:canPic?'Tap one to check it':''})]));
+    pics.list.forEach(function(v){
+      var c=v.cats||[], kids=[h('span',{class:'m',text:v.merchant||'(no merchant)'}),h('span',{class:'a num',text:money(v.total)}),
+        h('span',{class:'d',text:prettyDate(v.date)+' \u00b7 '+(c.length?(c.length>2?c.length+' categories':c.join(', ')):'no category yet')+(v.who?' \u00b7 '+v.who:'')}),
+        v.review?h('span',{class:'n',text:String(v.review).replace(/^(Check|Email|Photo): /,'To check: ')}):null];
+      plist.appendChild(canPic?h('button',{class:'ent',type:'button',onclick:function(){ openPic(v); }},kids):h('div',{class:'ent'},kids));
+    });
+    det.appendChild(plist);
+    if(waiting>pics.list.length) det.appendChild(h('div',{class:'cd',text:'And '+(waiting-pics.list.length)+' more. In the sheet, the Receipt column of the Ledger tab says "Photo, not checked" on each.'}));
+    // Those with nothing left to settle can be marked as checked together, without opening each one. The page that
+    // supplies markPics asks a second time before it does so (st.confirm) and shows while it is under way (st.marking).
+    var fine=pics.list.filter(function(v){ return !v.review&&v.lines&&v.lines.length&&v.lines.every(function(l){ return !!l.category; }); });
+    if(fine.length&&typeof markPics==='function'){
+      var sure=st.confirm==='pics', all=fine.length===pics.list.length&&waiting===pics.list.length;
+      var word=st.marking?'Marking as checked':sure?'Tap again to mark '+fine.length+' as checked'
+        :all?(fine.length===1?'It looks right: mark it as checked':'They all look right: mark all '+fine.length+' as checked')
+        :(fine.length===1?'Mark the 1 without a note as checked':'Mark the '+fine.length+' without a note as checked');
+      det.appendChild(h('div',{class:'btns'},[h('button',{class:'btn'+(sure&&!st.marking?' go':''),type:'button',id:'picAll',text:word,disabled:!!st.marking,
+        onclick:function(){ markPics(fine.map(function(v){ return v.id; })); }})]));
+    }
+    det.hidden=false; return;
+  }
   if(open==='?'&&todo&&left>0){
     var can=typeof openTodo==='function', list=h('div',{class:'list'});
     det.appendChild(h('h3',null,[h('span',{text:'No category yet'}),h('span',{class:'hint2',text:can?'Tap one to choose':''})]));
@@ -1774,6 +1944,26 @@ var OLD_SCRIPT='Changing an entry from here needs the newer script in your sheet
 function openRecent(i){ var list=st.state&&st.state.recent?st.state.recent:[]; openView(list[i],''); }
 // From the list of what has no category yet: after the change is saved, that list is brought back into view for the next one.
 function openTodo(v){ openView(v,'todo'); }
+// From the list of what came from pictures and was not checked: the same, for that list.
+function openPic(v){ openView(v,'pic'); }
+// Several of those marked as checked at once, for when the list was read through and they look right. Asked a second
+// time, as the mark cannot be put back from the phone. The sheet changes nothing else about them.
+async function markPics(ids){
+  if(st.busy||st.marking||!ids||!ids.length) return;
+  if(st.confirm!=='pics'){ st.confirm='pics'; clearTimeout(st.confirmTimer); st.confirmTimer=setTimeout(function(){ st.confirm=''; renderMonth(); },4000); renderMonth(); return; }
+  st.confirm=''; clearTimeout(st.confirmTimer);
+  if(!online()){ renderMonth(); note('Marking entries as checked needs a connection. Try again when you are back online.','bad'); return; }
+  st.marking=true; note(''); renderMonth();
+  var res=null, fail=null;
+  try{ res=await xcPost(st.conn,{action:'checked',ids:ids},XC.SEND_MS); }catch(e){ fail=e; }
+  st.marking=false;
+  if(fail){ render(); note(fail.xc==='net'?'That could not be sent, or no answer came back. Tap Refresh to see whether the entries were marked.':(fail.message||'Nothing was marked as checked.'),'bad'); return; }
+  if(res.ok&&res.state){ try{ await takeState(res.state); st.link='ok'; st.linkMsg=''; }catch(e){} }
+  render();
+  if(res.ok){ note(res.message||'Marked as checked.',res.left?'':'good'); return; }
+  if(res.error==='key'||res.error==='not_set_up'){ st.link='key'; st.linkMsg=res.message||''; renderConn(); keyNote(); return; }
+  note(res.error==='bad_request'?OLD_SCRIPT:(res.message||'Nothing was marked as checked.'),'bad');
+}
 function openView(v,from){
   if(st.busy||!v) return;
   if(st.draft&&!st.editing&&st.draft.kind!=='entry'&&!$('work').hidden){ note('Save or discard the entry you are working on first.','bad'); return; }
@@ -1794,11 +1984,11 @@ async function entrySave(){
   if(fail){ back(fail.xc==='net'?'The change could not be sent, or no answer came back. Tap Refresh to see whether it was saved, then try again if it was not.':(fail.message||'The change was not saved.')); return; }
   if(res.ok&&res.state){ try{ await takeState(res.state); st.link='ok'; st.linkMsg=''; }catch(e){} }
   if(res.ok&&res.result==='saved'){ hideWork(); render(); note(res.message||'Saved the change.','good');
-    if(d.from==='todo'&&!$('monthCats').hidden) $('monthGroups').scrollIntoView({block:'start'});
+    if((d.from==='todo'||d.from==='pic')&&!$('monthCats').hidden) $('monthGroups').scrollIntoView({block:'start'});
     return; }
   if(res.ok&&(res.result==='changed'||res.result==='gone')){
     hideWork(); render();
-    var mo=st.state&&st.state.month, now=(st.state&&st.state.recent?st.state.recent:[]).concat(mo&&mo.todo&&mo.todo.list?mo.todo.list:[]).filter(function(x){ return x.id===d.id; })[0];
+    var mo=st.state&&st.state.month, un=unchecked(), now=(st.state&&st.state.recent?st.state.recent:[]).concat(mo&&mo.todo&&mo.todo.list?mo.todo.list:[],un?un.list:[]).filter(function(x){ return x.id===d.id; })[0];
     if(res.result==='changed'&&now) openEntry(now,true,'');
     note(res.message||'That entry has changed in the ledger. Nothing was saved.','bad'); return;
   }
@@ -1897,8 +2087,10 @@ async function discardItem(id){
   note(it&&it.state==='send'&&it.tries?'Removed from this phone. It was sent before, so check the sheet in case it is already there.':'Removed from this phone.');
 }
 async function retryItem(id){
-  await xcUpdate(st.db,id,function(cur){ if(cur.state!=='failed'||cur.draft) return false; cur.state='read'; cur.error=''; cur.reads=0; });
-  await loadQueue(); render(); await readNow(id);
+  var alone=false;
+  await xcUpdate(st.db,id,function(cur){ if(cur.state!=='failed'||cur.draft) return false; cur.state='read'; cur.error=''; cur.reads=0; cur.wait=0; alone=cur.auto===true; });
+  await loadQueue(); render();
+  if(alone) goAlone(false,''); else await readNow(id);
 }
 // A picture that could not be read is typed in by hand instead; the entry takes its place in the list.
 async function byHand(id){
@@ -1930,24 +2122,37 @@ function flush(quiet){
     else if(out.sent||out.read||out.choose||out.failed) st.link='ok';
     render();
     if(out.stop==='key') keyNote();
-    else if(!quiet) tellResult(xcSummary(out),!(out.failed||out.choose),XC_SETUP[out.photoKind]?out.photoNote:'');
+    else if(!quiet) tellResult(xcSummary(out),!(out.failed||out.choose),(XC_SETUP[out.photoKind]||out.retry)?out.photoNote:'',!XC_SETUP[out.photoKind]&&out.retry===true);
     // The ledger was busy or stumbled: try again by itself a few times, further apart each time, then leave it to the next opening.
     clearTimeout(st.retryTimer);
     if(out.left&&(out.stop==='busy'||out.stop==='server'||out.stop==='http'||out.stop==='shape')){
       var wait=[30000,90000,300000][st.fails]; st.fails++;
       if(wait) st.retryTimer=setTimeout(function(){ flush(); },wait);
-    } else st.fails=0;
-    if(out.left&&out.stop) requestSync();
+    } else {
+      st.fails=0;
+      // A picture that saves itself is waiting for its next try: this page makes it when the time has come, if it is still open.
+      if(out.left&&out.retry&&out.retryAt) st.retryTimer=setTimeout(function(){ flush(); },Math.min(3600000,Math.max(1000,out.retryAt-Date.now()+500)));
+    }
+    if(out.left&&(out.stop||out.retry)) requestSync();
     if(st.again){ st.again=false; return flush(quiet); }
     return out;
   })();
   return st.flushWait;
 }
 
+// Asked for by hand: a picture that was waiting for its next try is tried now.
+async function sendWaiting(){
+  try{
+    for(var i=0;i<st.queue.length;i++) if(st.queue[i].wait) await xcUpdate(st.db,st.queue[i].id,function(cur){ cur.wait=0; });
+  }catch(e){}
+  return flush();
+}
+
 // What a pass over the waiting list did, whether this page or the background worker ran it.
-function tellResult(text,plain,photoNote){
-  if(photoNote) note(photoNote,'bad');
-  else if(text&&$('work').hidden) note(text,plain?'good':'');
+// soft: the note is about a picture that saves itself and will be tried again by itself, so it is said beside the rest, calmly.
+function tellResult(text,plain,photoNote,soft){
+  if(photoNote&&!soft) note(photoNote,'bad');
+  else if((text||photoNote)&&$('work').hidden) note([text,photoNote].filter(Boolean).join(' '),plain&&!photoNote?'good':'');
 }
 
 /* ---------- pictures shared from another app ---------- */
@@ -1964,8 +2169,9 @@ async function takeShared(){
 /* ---------- start ---------- */
 $('quickBtn').addEventListener('click',async function(){ if(st.busy) return; if(st.editing) await closeWork(); note(''); renderQuick(); });
 $('moreBtn').addEventListener('click',function(){ st.more=!st.more; renderRecent(); });
+$('autoBox').addEventListener('change',function(){ setAuto(this.checked); });
 $('refreshBtn').addEventListener('click',function(){ if(!online()){ note('There is no connection right now. This shows what was in the ledger at '+(st.stateAt?when(st.stateAt):'the last connection')+'.'); return; } refresh(); });
-$('sendBtn').addEventListener('click',function(){ if(!online()){ note('There is no connection right now. Everything here is kept and goes out when you are back online.'); return; } flush(); });
+$('sendBtn').addEventListener('click',function(){ if(!online()){ note('There is no connection right now. Everything here is kept and goes out when you are back online.'); return; } sendWaiting(); });
 ['cam','file'].forEach(function(k){ $(k+'Input').addEventListener('change',function(){
   var fl=[], i; for(i=0;i<(this.files?this.files.length:0);i++) fl.push(this.files[i]);
   try{ this.value=''; }catch(e){}
@@ -1993,8 +2199,8 @@ $('forgetBtn').addEventListener('click',async function(){
   if(b.getAttribute('data-sure')!=='1'){ b.setAttribute('data-sure','1'); b.textContent=st.queue.length?'Tap again: '+st.queue.length+' waiting here will be lost':'Tap again to disconnect'; setTimeout(function(){ b.removeAttribute('data-sure'); b.textContent='Disconnect this phone'; },5000); return; }
   b.removeAttribute('data-sure'); b.textContent='Disconnect this phone';
   var all=await xcAll(st.db,'queue'); for(var i=0;i<all.length;i++) await xcDel(st.db,'queue',all[i].id);
-  await xcDel(st.db,'kv','conn'); await xcDel(st.db,'kv','state'); await xcDel(st.db,'kv','owner'); await xcDel(st.db,'kv','askOwner'); await xcDel(st.db,'kv','who');
-  st.conn=null; st.state=null; st.stateAt=0; st.owner=''; st.askOwner=false; st.link=''; st.queue=[]; st.editing=''; hideWork(); note(''); showWelcome(false);
+  await xcDel(st.db,'kv','conn'); await xcDel(st.db,'kv','state'); await xcDel(st.db,'kv','owner'); await xcDel(st.db,'kv','askOwner'); await xcDel(st.db,'kv','who'); await xcDel(st.db,'kv','auto');
+  st.conn=null; st.auto=false; st.state=null; st.stateAt=0; st.owner=''; st.askOwner=false; st.link=''; st.queue=[]; st.editing=''; hideWork(); note(''); showWelcome(false);
 });
 $('installBtn').addEventListener('click',function(){ var ev=st.install; if(!ev) return; st.install=null; try{ ev.prompt(); }catch(e){} renderFoot(); });
 window.addEventListener('beforeinstallprompt',function(ev){ ev.preventDefault(); st.install=ev; if(st.conn) renderFoot(); });
@@ -2014,7 +2220,7 @@ if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol)){
     if(d.type==='expenses-flushed'&&st.db) loadQueue().then(function(){ return reloadState(); }).then(function(){
       if(d.stop==='key'){ st.link='key'; st.linkMsg=d.message||''; } else if(d.text&&st.link!=='key') st.link='ok';
       render();
-      if(d.stop==='key') keyNote(); else tellResult(d.text||'',d.plain!==false,d.photoNote||'');
+      if(d.stop==='key') keyNote(); else tellResult(d.text||'',d.plain!==false,d.photoNote||'',d.soft===true);
     },function(){});
     if(d.type==='expenses-update'&&d.version!==VERSION){ st.update=true; if(st.conn) renderFoot(); }
   });
@@ -2025,7 +2231,7 @@ if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol)){
   try{
     st.conn=(await xcGet(st.db,'kv','conn'))||null;
     var cached=await xcGet(st.db,'kv','state'); if(cached&&cached.data){ st.state=cached.data; st.stateAt=cached.at||0; }
-    st.owner=(await xcGet(st.db,'kv','owner'))||''; st.askOwner=!!(await xcGet(st.db,'kv','askOwner'));
+    st.owner=(await xcGet(st.db,'kv','owner'))||''; st.askOwner=!!(await xcGet(st.db,'kv','askOwner')); st.auto=(await xcGet(st.db,'kv','auto'))===true;
     // A form that was open when the app was closed: what it held goes back to waiting.
     var all=await xcAll(st.db,'queue'); for(var i=0;i<all.length;i++) if(all[i].state==='hold'){ all[i].state='send'; await xcPut(st.db,'queue',all[i]); }
     await loadQueue();
