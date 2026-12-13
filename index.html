@@ -45,7 +45,32 @@ button{touch-action:manipulation}
 .month .sub{color:var(--muted);font-size:.9rem}
 .bar{height:8px;border-radius:4px;background:var(--tint);overflow:hidden}
 .bar b{display:block;height:100%;width:0;background:var(--accent)}
-.bar b.over{background:var(--bad)}
+.bar b.over{background:var(--bad)} .bar b.near{background:var(--warn)}
+/* The month's bar carries a mark for today: left of the mark is the part of the month that has gone by. */
+.barw{position:relative;padding:4px 0}
+.barw i{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;border-radius:1px;background:var(--ink)}
+/* The budget group by group: two to a row, each a button that opens its categories under the groups. */
+.groups{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.grp{display:flex;flex-direction:column;gap:4px;min-width:0;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:var(--paper);color:var(--ink);text-align:left;cursor:pointer}
+.grp[aria-expanded="true"]{border-color:var(--accent);background:var(--tint)}
+.grp .gn{font-size:.8rem;font-weight:600;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.grp .gv{font-size:.98rem;font-weight:600;white-space:nowrap}
+.grp .bar,.crow .bar{display:block;height:5px}
+.gv.over,.cv.over{color:var(--bad)} .gv.near,.cv.near{color:var(--warn)}
+.gall{grid-column:1/-1;justify-self:start}
+/* What has no category yet stands above the groups, across both columns. */
+.grp.todo{grid-column:1/-1;flex-direction:row;align-items:baseline;justify-content:space-between;gap:10px;border-style:dashed;border-color:var(--warn)}
+.grp.todo .gn{color:var(--warn);flex:none} .grp.todo .gv{overflow:hidden;text-overflow:ellipsis}
+.grp.todo:disabled{cursor:default;opacity:1}
+.gcats .list{border-radius:10px} .gcats .ent .d{grid-column:1/-1}
+.ent .n{grid-column:1/-1;color:var(--muted);font-size:.8rem;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.gcats{display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--line);padding-top:12px}
+.gcats h3{margin:0;display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:.8rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.gcats h3 .num,.gcats h3 .hint2{letter-spacing:0;text-transform:none;font-weight:600}
+.gcats h3:not(:first-child){margin-top:6px}
+.crow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 10px;align-items:baseline}
+.crow .cn{font-weight:600;overflow-wrap:anywhere} .crow .cv{font-weight:600;text-align:right;white-space:nowrap}
+.crow .cd{grid-column:1/-1;color:var(--muted);font-size:.78rem} .crow .bar{grid-column:1/-1;margin-top:3px}
 .flags{display:flex;flex-wrap:wrap;gap:6px}
 .pill{font-size:.78rem;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid var(--line);white-space:nowrap}
 .pill.over{color:var(--bad);border-color:var(--bad)} .pill.near{color:var(--warn);border-color:var(--warn)}
@@ -154,8 +179,11 @@ button.ent:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
   <h2 id="monthLabel">This month</h2>
   <div class="big num" id="monthSpent">$0</div>
   <div class="sub" id="monthSub">Waiting for the ledger</div>
-  <div class="bar" id="monthBarWrap" hidden><b id="monthBar"></b></div>
+  <div class="barw" id="monthBarWrap" hidden><div class="bar"><b id="monthBar"></b></div><i id="monthTick" hidden></i></div>
+  <div class="sub" id="monthPace" hidden></div>
   <div class="flags" id="monthFlags"></div>
+  <div class="groups" id="monthGroups" hidden></div>
+  <div class="gcats" id="monthCats" hidden></div>
 </section>
 
 <section class="actions" aria-label="Add an expense">
@@ -977,8 +1005,8 @@ function xcSummary(out) {
 <script>
 (function(){
 'use strict';
-var VERSION='1.0-529ba3d2', WAITED={}, RECENT_SHOWN=12;
-var st={db:null,conn:null,state:null,stateAt:0,owner:'',askOwner:false,queue:[],draft:null,editing:'',busy:false,flushing:false,again:false,flushWait:null,
+var VERSION='1.0-82c29b4c', WAITED={}, RECENT_SHOWN=12;
+var st={db:null,conn:null,state:null,stateAt:0,owner:'',askOwner:false,queue:[],draft:null,editing:'',busy:false,flushing:false,again:false,flushWait:null,budgetOpen:'',
   link:'',linkMsg:'',loading:false,install:null,thumbs:{},fails:0,retryTimer:0,confirm:'',confirmTimer:0,reconnect:false,update:false};
 function $(id){return document.getElementById(id);}
 function h(tag,attrs,kids){
@@ -1143,6 +1171,7 @@ function renderConn(){
 }
 function renderMonth(){
   var info=st.state&&st.state.month, f=$('monthFlags'); f.textContent='';
+  renderBudget(info||null);          // the groups and their categories, when the sheet's script sends them
   if(!info){ $('monthSub').textContent=online()?'Waiting for the ledger':'Shown after the first connection'; return; }
   $('monthLabel').textContent=info.month?info.month+' so far':'This month';
   $('monthSpent').textContent=money0(info.spent);
@@ -1650,15 +1679,106 @@ function entryRequest(d){
     account:d.cash?'':(d.account||''),cash:!!d.cash}};
 }
 
+/* ---------- the month's budget, group by group ---------- */
+// The same in the page inside Claude and in the phone app. info is what the Budget tab of the sheet says: { budget, spent,
+// cats: [{ name, group, budget, spent, status }], open (spent with no category yet), day and days (how far into the month
+// today is), warn, todo: { count, list } (the entries of this month that still need a category) }. A page supplies the
+// places to draw in (monthPace, monthTick, monthGroups and monthCats) and, if a tap on one of those entries is to open
+// it, a function openTodo(entry).
+// The groups in the order of the Budget tab, each with its categories. A group's budget is the sum of the budgets its
+// categories have (null when none has one); its spent counts every category, as the By group table of the sheet does.
+function budgetGroups(info){
+  var out=[], by={};
+  ((info&&info.cats)||[]).forEach(function(c){
+    var name=c.group||'Other', k='g:'+name, g=by[k];
+    if(!g){ g=by[k]={name:name,budget:null,spent:0,cats:[]}; out.push(g); }
+    g.cats.push(c); g.spent+=Number(c.spent)||0;
+    if(c.budget!==null&&c.budget!==undefined) g.budget=(g.budget||0)+(Number(c.budget)||0);
+  });
+  return out;
+}
+// How one line reads: what is left, how far over, or only what was spent when there is no budget. status is the sheet's
+// own word for a category ("Over", "Near limit"); a group has none, so it is worked out with the sheet's warning level.
+function budgetState(spent,budget,status,warn){
+  spent=Number(spent)||0;
+  if(budget===null||budget===undefined) return {text:money0(spent)+' spent',cls:'',pct:0,of:'No budget set'};
+  budget=Number(budget)||0;
+  var over=status==='Over'||(status===undefined&&spent>budget), near=!over&&(status==='Near limit'||(status===undefined&&budget>0&&spent>=(Number(warn)||0.9)*budget));
+  return {text:over?(spent-budget>=0.5?money0(spent-budget)+' over':'Over'):money0(budget-spent)+' left',cls:over?'over':(near?'near':''),
+    pct:budget>0?Math.max(0,Math.min(100,Math.round(100*spent/budget))):(spent>0?100:0),of:money0(spent)+' of '+money0(budget)};
+}
+function budgetBar(state,extra){ var b=h('b',{class:state.cls}); b.style.width=state.pct+'%'; return h('span',{class:'bar'+(extra?' '+extra:''),'aria-hidden':'true'},[b]); }
+// Draws the groups (a tap opens one, and shows its categories under the groups) and says how far into the month today is.
+// Above the groups stands what has no category yet: a tap lists those entries, and a tap on one opens it to choose.
+// What is open is kept in st.budgetOpen: a group's name, '*' for every category, '?' for what has no category, '' for nothing.
+function renderBudget(info){
+  var box=$('monthGroups'), det=$('monthCats'), pace=$('monthPace'), tick=$('monthTick');
+  if(!box||!det) return;
+  box.textContent=''; det.textContent=''; box.hidden=true; det.hidden=true;
+  if(pace){ pace.textContent=''; pace.hidden=true; }
+  if(tick) tick.hidden=true;
+  if(!info) return;
+  var words=[];
+  if(info.day>0&&info.days>0){
+    var marked=!!tick&&info.budget>0;                       // the mark on the month's bar shows how much of the month has gone by
+    if(marked){ tick.hidden=false; tick.style.left=Math.max(0,Math.min(100,Math.round(100*info.day/info.days)))+'%'; }
+    words.push((marked?'The mark is today, day ':'Day ')+info.day+' of '+info.days+'.');
+  }
+  var groups=budgetGroups(info), open=st.budgetOpen||'', todo=info.todo&&info.todo.list?info.todo:null, left=todo?Number(todo.count)||0:0;
+  if(open==='?'&&!left){ open=''; st.budgetOpen=''; }            // the last one was settled: the list closes, and stays closed when new ones come
+  // Without the groups there is no place for it, so it is said in words.
+  if(info.open>0&&!(groups.length&&todo)) words.push(money0(info.open)+' spent has no category yet.');
+  if(pace&&words.length){ pace.textContent=words.join(' '); pace.hidden=false; }
+  if(!groups.length) return;
+  if(todo&&(left>0||info.open>0)){
+    box.appendChild(h('button',{class:'grp todo',type:'button','aria-expanded':open==='?'?'true':'false','aria-controls':'monthCats',disabled:!left,
+      onclick:function(){ st.budgetOpen=(st.budgetOpen==='?')?'':'?'; renderBudget(info); }},
+      [h('span',{class:'gn',text:'No category yet'}),h('span',{class:'gv num',text:(info.open>0?money0(info.open):'')+(left?(info.open>0?' in ':'')+left+(left===1?' entry':' entries'):'')})]));
+  }
+  groups.forEach(function(g){
+    var s=budgetState(g.spent,g.budget,undefined,info.warn), on=open==='*'||open===g.name;
+    box.appendChild(h('button',{class:'grp',type:'button','aria-expanded':on?'true':'false','aria-controls':'monthCats',
+      onclick:function(){ st.budgetOpen=(st.budgetOpen===g.name)?'':g.name; renderBudget(info); }},
+      [h('span',{class:'gn',text:g.name}),h('span',{class:'gv num '+s.cls,text:s.text}),budgetBar(s)]));
+  });
+  box.appendChild(h('button',{class:'link gall',type:'button','aria-expanded':open==='*'?'true':'false','aria-controls':'monthCats',text:open==='*'?'Hide the categories':'Show every category',
+    onclick:function(){ st.budgetOpen=(st.budgetOpen==='*')?'':'*'; renderBudget(info); }}));
+  box.hidden=false;
+  if(open==='?'&&todo&&left>0){
+    var can=typeof openTodo==='function', list=h('div',{class:'list'});
+    det.appendChild(h('h3',null,[h('span',{text:'No category yet'}),h('span',{class:'hint2',text:can?'Tap one to choose':''})]));
+    todo.list.forEach(function(v){
+      var kids=[h('span',{class:'m',text:v.merchant||'(no merchant)'}),h('span',{class:'a num',text:money(v.total)}),
+        h('span',{class:'d',text:prettyDate(v.date)+(v.account?' \u00b7 '+v.account:'')+(v.who?' \u00b7 '+v.who:'')}),v.note?h('span',{class:'n',text:v.note}):null];
+      list.appendChild(can?h('button',{class:'ent',type:'button',onclick:function(){ openTodo(v); }},kids):h('div',{class:'ent'},kids));
+    });
+    det.appendChild(list);
+    if(left>todo.list.length) det.appendChild(h('div',{class:'cd',text:'And '+(left-todo.list.length)+' more. The Budget tab of the sheet lists them all.'}));
+    det.hidden=false; return;
+  }
+  var shown=groups.filter(function(g){ return open==='*'||open===g.name; });
+  shown.forEach(function(g){
+    var s=budgetState(g.spent,g.budget,undefined,info.warn);
+    det.appendChild(h('h3',null,[h('span',{text:g.name}),h('span',{class:'num',text:g.budget===null?money0(g.spent)+' spent':s.of})]));
+    g.cats.forEach(function(c){
+      var cs=budgetState(c.spent,c.budget,c.status,info.warn);
+      det.appendChild(h('div',{class:'crow'},[h('span',{class:'cn',text:c.name}),h('span',{class:'cv num '+cs.cls,text:cs.text}),h('span',{class:'cd num',text:cs.of}),budgetBar(cs)]));
+    });
+  });
+  det.hidden=!shown.length;
+}
+
 function entryClose(){ hideWork(); }
 var OLD_SCRIPT='Changing an entry from here needs the newer script in your sheet. Until then, change it in the sheet itself.';
 // An entry in the list of what is in the ledger is opened: everything about it, in a form that can be changed.
-function openRecent(i){
-  if(st.busy) return;
-  var list=st.state&&st.state.recent?st.state.recent:[], v=list[i]; if(!v) return;
+function openRecent(i){ var list=st.state&&st.state.recent?st.state.recent:[]; openView(list[i],''); }
+// From the list of what has no category yet: after the change is saved, that list is brought back into view for the next one.
+function openTodo(v){ openView(v,'todo'); }
+function openView(v,from){
+  if(st.busy||!v) return;
   if(st.draft&&!st.editing&&st.draft.kind!=='entry'&&!$('work').hidden){ note('Save or discard the entry you are working on first.','bad'); return; }
   var can=!!(st.state.edit&&v.id&&v.mark&&v.lines&&v.lines.length);
-  function go(){ openEntry(v,can,can?'':OLD_SCRIPT); }
+  function go(){ openEntry(v,can,can?'':OLD_SCRIPT); st.draft.from=from||''; }
   if(st.editing) closeWork().then(go); else go();
 }
 // A change goes straight to the sheet, which checks that the entry is still what this phone was shown.
@@ -1673,10 +1793,12 @@ async function entrySave(){
   function back(text){ st.draft=d; renderEntry(); if(text) note(text,'bad'); }
   if(fail){ back(fail.xc==='net'?'The change could not be sent, or no answer came back. Tap Refresh to see whether it was saved, then try again if it was not.':(fail.message||'The change was not saved.')); return; }
   if(res.ok&&res.state){ try{ await takeState(res.state); st.link='ok'; st.linkMsg=''; }catch(e){} }
-  if(res.ok&&res.result==='saved'){ hideWork(); render(); note(res.message||'Saved the change.','good'); return; }
+  if(res.ok&&res.result==='saved'){ hideWork(); render(); note(res.message||'Saved the change.','good');
+    if(d.from==='todo'&&!$('monthCats').hidden) $('monthGroups').scrollIntoView({block:'start'});
+    return; }
   if(res.ok&&(res.result==='changed'||res.result==='gone')){
     hideWork(); render();
-    var now=(st.state&&st.state.recent?st.state.recent:[]).filter(function(x){ return x.id===d.id; })[0];
+    var mo=st.state&&st.state.month, now=(st.state&&st.state.recent?st.state.recent:[]).concat(mo&&mo.todo&&mo.todo.list?mo.todo.list:[]).filter(function(x){ return x.id===d.id; })[0];
     if(res.result==='changed'&&now) openEntry(now,true,'');
     note(res.message||'That entry has changed in the ledger. Nothing was saved.','bad'); return;
   }
