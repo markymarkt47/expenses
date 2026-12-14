@@ -327,6 +327,14 @@ function merchantScore(a, b) {
   return hit / Math.min(ta.length, tb.length);
 }
 
+// Two amounts that differ in exactly one digit, such as 36.39 and 38.39: what a creased or blurred digit does to a reading.
+function oneDigitApart(a, b) {
+  var x = String(Math.round(Math.abs(Number(a) || 0) * 100)), y = String(Math.round(Math.abs(Number(b) || 0) * 100)), n = 0, i;
+  if (x.length !== y.length || x === y) return false;
+  for (i = 0; i < x.length; i++) if (x.charAt(i) !== y.charAt(i)) n++;
+  return n === 1;
+}
+
 // Text that Sheets would otherwise read as a number, date or formula gets a leading apostrophe.
 function safeText(v) {
   var s = String(v === null || v === undefined ? '' : v);
@@ -952,7 +960,8 @@ function xcNewId() {
 function xcDraft(r, who, created) {
   return { kind: 'receipt', merchant: String(r.merchant || ''), date: String(r.date || xcToday(created)), total: Number(r.total) || 0, extra: Number(r.extra) || 0,
     items: r.items || [], account: String(r.account || ''), who: who || '', note: String(r.note || ''), cash: r.cash === true,
-    pay: (r.pay && typeof r.pay === 'object') ? r.pay : null };
+    pay: (r.pay && typeof r.pay === 'object') ? r.pay : null,
+    hint: String(r.hint || '').slice(0, 400) };          // what the sheet has to say about the reading, shown above the form
 }
 // A picture that is waiting gets read. Returns true when no more pictures should be tried in this pass.
 // A picture marked auto is read and saved by the sheet in one go, with nobody checking it in between: every purchase it
@@ -974,7 +983,9 @@ function xcRead(db, conn, it, out) {
   })).then(function (imgs) {
     if (!auto) return xcPost(conn, { action: 'scan', images: imgs, pictures: it.pics || 1, today: xcToday(it.created) }, XC.READ_MS);
     return xcUsualWho(db).then(function (who) {
-      return xcPost(conn, { action: 'snap', id: it.id, images: imgs, pictures: it.pics || 1, today: xcToday(it.created), who: it.who || who || '', at: it.created || 0 }, XC.READ_MS);
+      var ask = { action: 'snap', id: it.id, images: imgs, pictures: it.pics || 1, today: xcToday(it.created), who: it.who || who || '', at: it.created || 0 };
+      if (it.zoom === true) ask.zoom = true;          // the whole photo first, then enlarged parts of it
+      return xcPost(conn, ask, XC.READ_MS);
     });
   }).then(function (res) {
     var msg = String(res.message || '');
@@ -987,12 +998,15 @@ function xcRead(db, conn, it, out) {
       }).then(function () { return false; });
     }
     // The script in the sheet is older and cannot do that yet: the picture is read the usual way and waits to be checked.
+    // The enlarged parts of the photo are of no use to it either: the whole photo goes alone.
     if (auto && res.error === 'bad_request') {
-      return xcUpdate(db, it.id, function (cur) { cur.auto = false; }).then(function () { it.auto = false; return xcRead(db, conn, it, out); });
+      return xcUpdate(db, it.id, function (cur) { cur.auto = false; if (cur.zoom === true) { cur.zoom = false; cur.blobs = (cur.blobs || []).slice(0, 1); } })
+        .then(function () { it.auto = false; if (it.zoom === true) { it.zoom = false; it.blobs = (it.blobs || []).slice(0, 1); } return xcRead(db, conn, it, out); });
     }
     if (res.ok && res.receipt) {
       var extra = (res.more && res.more.length) ? res.more.slice(0, 11) : [];
       out.read += 1 + extra.length; out.done[it.id] = { result: 'read', message: '' };
+      if (res.unread && res.unread.length && out.said.length < 6) out.said.push('No amount could be read for: ' + res.unread.slice(0, 6).join('; ') + '.');
       return xcUsualWho(db).then(function (who) {
         return xcUpdate(db, it.id, function (cur) {
           if (cur.state !== 'read') return false;
@@ -1087,7 +1101,7 @@ function xcSummary(out) {
 <script>
 (function(){
 'use strict';
-var VERSION='1.0-3379bfa2', WAITED={}, RECENT_SHOWN=12;
+var VERSION='1.0-bc18abe7', WAITED={}, RECENT_SHOWN=12;
 var st={db:null,conn:null,state:null,stateAt:0,owner:'',askOwner:false,auto:false,marking:false,queue:[],draft:null,editing:'',busy:false,flushing:false,again:false,flushWait:null,budgetOpen:'',
   link:'',linkMsg:'',loading:false,install:null,thumbs:{},fails:0,retryTimer:0,confirm:'',confirmTimer:0,reconnect:false,update:false};
 function $(id){return document.getElementById(id);}
@@ -1214,8 +1228,14 @@ async function useSetup(from){
   $('setupText').value=from.text;
   if(!(await connectWith(setup))&&st.conn) refresh();
 }
-async function refresh(){
-  if(!st.conn||st.loading) return;
+// Asked for twice at the same time, the second asking waits for the first: both end when the ledger has answered.
+function refresh(){
+  if(!st.conn) return Promise.resolve();
+  if(st.loading&&st.loadP) return st.loadP;
+  st.loadP=refreshNow();
+  return st.loadP;
+}
+async function refreshNow(){
   if(!online()){ renderConn(); return; }
   st.loading=true; renderConn();
   try{
@@ -1295,8 +1315,18 @@ async function setAuto(on){
   note(st.auto?'From now on a picture is read and saved by itself. You do not have to wait for it, and what it saves is marked "Not checked" until you look at it.'
     :'From now on a picture waits for you to check it before it is saved.','good');
 }
+// What the list under "Latest in the ledger" shows: the newest rows of the sheet, with everything that came from a picture
+// and has not been checked yet in front of them. A picture often lands on a bank charge that has been in the sheet for
+// days, far above its newest rows: without this, what was photographed a minute ago would be nowhere in the list.
+function latestList(){
+  var rows=st.state&&st.state.recent?st.state.recent:null, un=unchecked();
+  if(!rows||!un) return rows;
+  var first=[], seen={};
+  un.list.forEach(function(v){ if(v&&v.id&&!seen['i'+v.id]){ seen['i'+v.id]=1; first.push(v); } });
+  return first.concat(rows.filter(function(v){ return !(v&&v.id&&seen['i'+v.id]); }));
+}
 function renderRecent(){
-  var box=$('recent'), list=st.state&&st.state.recent?st.state.recent:null, more=$('moreBtn'); box.textContent=''; more.hidden=true;
+  var box=$('recent'), list=latestList(), more=$('moreBtn'); box.textContent=''; more.hidden=true;
   if(!list){ box.appendChild(h('div',{class:'empty',text:'Nothing loaded yet.'})); return; }
   if(!list.length){ box.appendChild(h('div',{class:'empty',text:'The ledger is empty. Photograph a receipt or add a quick entry to start it.'})); return; }
   // The newest dozen to start with; the rest of what the sheet sent on request.
@@ -1305,7 +1335,7 @@ function renderRecent(){
     var c=p.cats||[], detail=prettyDate(p.date)+(c.length?' · '+(c.length>2?c.length+' categories':c.join(', ')):' · no category yet')+(p.who?' · '+p.who:'');
     var cls=p.status==='Provisional'?'prov':(p.status==='Pending'?'pend':'post');
     var label=p.status==='Provisional'?'Waiting for bank':(p.status||'Entered');
-    box.appendChild(h('button',{class:'ent',type:'button',onclick:function(){ openRecent(i); }},[
+    box.appendChild(h('button',{class:'ent',type:'button',onclick:function(){ openView(p,''); }},[
       h('span',{class:'m',text:p.merchant||'(no merchant)'}), h('span',{class:'a num',text:money(p.total)}),
       h('span',{class:'d',text:detail}), h('span',{class:'s'},[p.unchecked?h('span',{class:'pill pic',text:'Not checked'}):null,h('span',{class:'pill '+cls,text:label})])]));
   });
@@ -1404,18 +1434,34 @@ function fitScale(w,h){
   for(var k=0;k<60&&Math.ceil(w*sc/28)*Math.ceil(h*sc/28)>4784;k++) sc*=0.98;
   return sc;
 }
-async function tiles(file,maxCount){
+// zoom: a photo that shows several things at once loses its small print when it is scaled down to what the reader
+// takes. Asked for, and when the photo is much larger than that, the whole photo is followed by four enlarged parts of
+// it that overlap (each three fifths of its width and height: top left, top right, bottom left, bottom right), at close
+// to the photo's own sharpness. The list that comes back then says so (zoom: true), and the sheet tells the reader how
+// the pictures belong together. One long receipt is cut from top to bottom as before, which keeps its sharpness anyway.
+async function tiles(file,maxCount,zoom){
   try{
     var bmp=await createImageBitmap(file), w=bmp.width, hgt=bmp.height;
     var n=Math.min(maxCount||1, hgt/w>4?3:(hgt/w>2.2?2:1)), out=[], step=hgt/n, lap=n>1?hgt*0.04:0;
+    async function cut(x,y,cw,ch){
+      var sc=fitScale(cw,ch), c=document.createElement('canvas');
+      c.width=Math.max(1,Math.round(cw*sc)); c.height=Math.max(1,Math.round(ch*sc));
+      c.getContext('2d').drawImage(bmp,x,y,cw,ch,0,0,c.width,c.height);
+      return new Promise(function(res){ c.toBlob(res,'image/jpeg',0.88); });
+    }
     for(var i=0;i<n;i++){
       var top=Math.max(0,Math.round(i*step-lap)), bottom=Math.min(hgt,Math.round((i+1)*step+lap)), th=bottom-top;
-      var sc=fitScale(w,th), c=document.createElement('canvas');
-      c.width=Math.max(1,Math.round(w*sc)); c.height=Math.max(1,Math.round(th*sc));
-      c.getContext('2d').drawImage(bmp,0,top,w,th,0,0,c.width,c.height);
-      var blob=await new Promise(function(res){ c.toBlob(res,'image/jpeg',0.88); });
+      var blob=await cut(0,top,w,th);
       if(!blob) return plain(file);
       out.push(blob);
+    }
+    if(zoom===true&&n===1&&fitScale(w,hgt)<0.8){
+      var pw=Math.round(w*0.6), ph=Math.round(hgt*0.6), parts=[];
+      for(var r=0;r<2;r++) for(var k=0;k<2;k++){
+        var part=await cut(k?w-pw:0,r?hgt-ph:0,pw,ph);
+        if(part) parts.push(part);
+      }
+      if(parts.length===4){ out=out.concat(parts); out.zoom=true; }
     }
     if(bmp.close) bmp.close();
     return out;
@@ -1439,13 +1485,16 @@ async function onScan(list){
   st.busy=true; note(''); busy(pics.length>1?'Getting '+pics.length+' pictures ready':'Getting the picture ready');
   var id='', made=0;
   try{
+    // A single photo that saves itself goes with enlarged parts, when the script in the sheet knows what to make of them.
+    var zoom=auto&&!!(st.state&&st.state.zoom===true);
     for(var g=0;g<pics.length;g+=3){
       var set=pics.slice(g,g+3), imgs=[];
-      if(set.length===1) imgs=await tiles(set[0],3);
+      if(set.length===1) imgs=await tiles(set[0],3,zoom);
       else for(i=0;i<set.length;i++) imgs=imgs.concat(await tiles(set[i],1));
       if(!imgs.length) continue;
       id=newId('E');
       var item={id:id,created:Date.now()+made,kind:'receipt',state:'read',blobs:imgs,pics:set.length,tries:0,error:''};
+      if(imgs.zoom===true) item.zoom=true;
       if(auto){ item.auto=true; item.who=usual(); }
       await xcPut(st.db,'queue',item); made++;
     }
@@ -1538,6 +1587,7 @@ function renderReceipt(){
   var cash=h('input',{id:'rcCash',type:'checkbox',checked:d.cash,onchange:function(){d.cash=this.checked;sayPaid();}});
   showWork([
     h('h2',{text:'Check the receipt'}),
+    d.hint?h('div',{class:'notice',id:'rcHint',text:d.hint}):null,
     field('Store',merchant),
     h('div',{class:'row'},[field('Date',date),field('Total charged',total)]),
     slip,
@@ -1684,11 +1734,13 @@ function entryStatus(d){
   var b=at?'Entered '+at+(how?' '+how:'')+'.':(how?'Entered '+how+'.':'');
   return [a,b].filter(Boolean).join(' ');
 }
-// How much of a line is tax, in words: "$46.82 + $2.98 tax".
+// How much of a line is tax, in words: "$46.82 + $2.98 tax". Where more was charged on top of the printed prices than a
+// sales tax can be, a tip went in with it. A tip is part of what the thing cost and is not spelled out anywhere, so such
+// a line shows what it came to and nothing else.
 function taxWords(base,extra){
   if(!hasNum(base)||!hasNum(extra)) return '';
   base=Number(base); extra=Number(extra);
-  if(extra>=0.01) return money(base)+' + '+money(extra)+' '+(extra>Math.abs(base)*0.13?'tax, tip and fees':'tax');
+  if(extra>=0.01) return extra>Math.abs(base)*0.13?'':money(base)+' + '+money(extra)+' tax';
   if(extra<=-0.01) return money(base)+' less '+money(-extra)+' in discounts';
   return '';
 }
@@ -1941,7 +1993,6 @@ function renderBudget(info){
 function entryClose(){ hideWork(); }
 var OLD_SCRIPT='Changing an entry from here needs the newer script in your sheet. Until then, change it in the sheet itself.';
 // An entry in the list of what is in the ledger is opened: everything about it, in a form that can be changed.
-function openRecent(i){ var list=st.state&&st.state.recent?st.state.recent:[]; openView(list[i],''); }
 // From the list of what has no category yet: after the change is saved, that list is brought back into view for the next one.
 function openTodo(v){ openView(v,'todo'); }
 // From the list of what came from pictures and was not checked: the same, for that list.
@@ -2170,7 +2221,16 @@ async function takeShared(){
 $('quickBtn').addEventListener('click',async function(){ if(st.busy) return; if(st.editing) await closeWork(); note(''); renderQuick(); });
 $('moreBtn').addEventListener('click',function(){ st.more=!st.more; renderRecent(); });
 $('autoBox').addEventListener('change',function(){ setAuto(this.checked); });
-$('refreshBtn').addEventListener('click',function(){ if(!online()){ note('There is no connection right now. This shows what was in the ledger at '+(st.stateAt?when(st.stateAt):'the last connection')+'.'); return; } refresh(); });
+// Refresh says what it is doing where it was tapped: when nothing has changed in the ledger, nothing else on the page moves.
+$('refreshBtn').addEventListener('click',function(){
+  if(!online()){ note('There is no connection right now. This shows what was in the ledger at '+(st.stateAt?when(st.stateAt):'the last connection')+'.'); return; }
+  var b=this; clearTimeout(st.freshTimer); b.textContent='Refreshing\u2026'; b.disabled=true;
+  function done(){
+    b.disabled=false; b.textContent=st.link==='ok'?'Up to date':'Refresh';
+    st.freshTimer=setTimeout(function(){ b.textContent='Refresh'; },3000);
+  }
+  refresh().then(done,done);
+});
 $('sendBtn').addEventListener('click',function(){ if(!online()){ note('There is no connection right now. Everything here is kept and goes out when you are back online.'); return; } sendWaiting(); });
 ['cam','file'].forEach(function(k){ $(k+'Input').addEventListener('change',function(){
   var fl=[], i; for(i=0;i<(this.files?this.files.length:0);i++) fl.push(this.files[i]);

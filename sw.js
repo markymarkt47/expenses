@@ -1,6 +1,6 @@
 // Expense Capture: keeps a copy of the app on the phone so it opens without a connection, takes pictures shared from
 // other apps, and sends what is waiting when the connection comes back.
-var VERSION = '1.0-3379bfa2', PREFIX = 'expenses-', CACHE = PREFIX + VERSION;
+var VERSION = '1.0-bc18abe7', PREFIX = 'expenses-', CACHE = PREFIX + VERSION;
 var FILES = ['./index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png',
   './fonts/hanken-grotesk.woff2', './fonts/jetbrains-mono.woff2'];
 var HOME = new URL('./', self.location.href), SHARE = new URL('./share', self.location.href).pathname, INDEX = new URL('./index.html', self.location.href).href;
@@ -142,7 +142,8 @@ function xcNewId() {
 function xcDraft(r, who, created) {
   return { kind: 'receipt', merchant: String(r.merchant || ''), date: String(r.date || xcToday(created)), total: Number(r.total) || 0, extra: Number(r.extra) || 0,
     items: r.items || [], account: String(r.account || ''), who: who || '', note: String(r.note || ''), cash: r.cash === true,
-    pay: (r.pay && typeof r.pay === 'object') ? r.pay : null };
+    pay: (r.pay && typeof r.pay === 'object') ? r.pay : null,
+    hint: String(r.hint || '').slice(0, 400) };          // what the sheet has to say about the reading, shown above the form
 }
 // A picture that is waiting gets read. Returns true when no more pictures should be tried in this pass.
 // A picture marked auto is read and saved by the sheet in one go, with nobody checking it in between: every purchase it
@@ -164,7 +165,9 @@ function xcRead(db, conn, it, out) {
   })).then(function (imgs) {
     if (!auto) return xcPost(conn, { action: 'scan', images: imgs, pictures: it.pics || 1, today: xcToday(it.created) }, XC.READ_MS);
     return xcUsualWho(db).then(function (who) {
-      return xcPost(conn, { action: 'snap', id: it.id, images: imgs, pictures: it.pics || 1, today: xcToday(it.created), who: it.who || who || '', at: it.created || 0 }, XC.READ_MS);
+      var ask = { action: 'snap', id: it.id, images: imgs, pictures: it.pics || 1, today: xcToday(it.created), who: it.who || who || '', at: it.created || 0 };
+      if (it.zoom === true) ask.zoom = true;          // the whole photo first, then enlarged parts of it
+      return xcPost(conn, ask, XC.READ_MS);
     });
   }).then(function (res) {
     var msg = String(res.message || '');
@@ -177,12 +180,15 @@ function xcRead(db, conn, it, out) {
       }).then(function () { return false; });
     }
     // The script in the sheet is older and cannot do that yet: the picture is read the usual way and waits to be checked.
+    // The enlarged parts of the photo are of no use to it either: the whole photo goes alone.
     if (auto && res.error === 'bad_request') {
-      return xcUpdate(db, it.id, function (cur) { cur.auto = false; }).then(function () { it.auto = false; return xcRead(db, conn, it, out); });
+      return xcUpdate(db, it.id, function (cur) { cur.auto = false; if (cur.zoom === true) { cur.zoom = false; cur.blobs = (cur.blobs || []).slice(0, 1); } })
+        .then(function () { it.auto = false; if (it.zoom === true) { it.zoom = false; it.blobs = (it.blobs || []).slice(0, 1); } return xcRead(db, conn, it, out); });
     }
     if (res.ok && res.receipt) {
       var extra = (res.more && res.more.length) ? res.more.slice(0, 11) : [];
       out.read += 1 + extra.length; out.done[it.id] = { result: 'read', message: '' };
+      if (res.unread && res.unread.length && out.said.length < 6) out.said.push('No amount could be read for: ' + res.unread.slice(0, 6).join('; ') + '.');
       return xcUsualWho(db).then(function (who) {
         return xcUpdate(db, it.id, function (cur) {
           if (cur.state !== 'read') return false;
