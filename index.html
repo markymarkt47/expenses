@@ -9,9 +9,9 @@
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' https://script.google.com https://*.googleusercontent.com http://localhost:* http://127.0.0.1:*; form-action 'self'; base-uri 'none'; object-src 'none'">
-<title>Expense Capture</title>
+<title>New Day</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icon-192.png">
+<link rel="icon" href="icon-sunrise-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <style>
 /* Plan: one narrow column for a phone. Ledger green on cool paper; amounts in mono, right aligned, like a receipt.
@@ -168,7 +168,7 @@ button.ent:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 <body>
 <main>
 <header class="top">
-  <h1>Expense Capture</h1>
+  <h1>New Day</h1>
   <span class="conn" id="conn" data-s="wait" role="status"><i></i><span id="connText">Starting</span></span>
 </header>
 
@@ -229,7 +229,7 @@ button.ent:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
     <li id="installLine">To put this on your home screen, open the browser menu and choose Install app (on some phones: Add to Home screen, then Install).</li>
     <li>It opens without a connection. Entries and receipt pictures made while offline wait on this phone and go to the ledger when the connection is back.</li>
     <li>With "Save pictures without checking them first" switched on, a picture is read and saved by itself, even if you close the app right after taking it. One picture can hold several receipts or a list of payments. Each entry made this way is marked "Not checked" until you open it and mark it as checked.</li>
-    <li>Once installed, a screenshot can be sent here from any app: tap Share and pick Expenses.</li>
+    <li>Once installed, a screenshot can be sent here from any app: tap Share and pick New Day.</li>
   </ul>
   <label class="f" id="ownerRow" hidden>Entries from this phone start with<select id="ownerSel"></select></label>
   <div class="btns"><button class="btn sm go" id="installBtn" type="button" hidden>Install this app</button><button class="btn sm" id="reconnectBtn" type="button">Use a new setup link</button><button class="btn sm" id="forgetBtn" type="button">Disconnect this phone</button></div>
@@ -395,6 +395,11 @@ function groupPurchases(rows) {
   return list;
 }
 
+// How well the bank's name for a place has to fit an entry before a charge of another amount is taken for that entry.
+var TIP_NAME_FIT = 0.8;
+// Two amounts that are the same amount. Money in the ledger is kept to the cent, so less than half a cent apart is only
+// arithmetic. A whole cent apart is another amount: 18.00 at one store is not the 18.01 that was spent at another.
+function sameAmount(a, b) { return Math.abs((Number(a) || 0) - (Number(b) || 0)) < 0.005; }
 // inc: { kind: 'human' | 'bank', date, total, merchant, account, dining }
 // opt: { before, after, tip }
 // Returns candidates, best first: { purchase, mode: 'bank' | 'dup', exact, score, days, ms }
@@ -421,15 +426,20 @@ function findCandidates(inc, purchases, opt) {
     var d, exact;
     if (mode === 'dup') {
       d = dayDiff(inc.date, p.date);
-      exact = Math.abs(Math.abs(inc.total) - Math.abs(p.total)) <= 0.011;
+      exact = sameAmount(Math.abs(inc.total), Math.abs(p.total));
       if (!exact || d === null || Math.abs(d) > 1) continue;
       if (ms < 0.34 && inc.merchant && p.merchant) continue;
     } else {
       d = dayDiff(humanDate, bankDate);
       if (d === null || d < -before || d > after) continue;
       var b = Math.abs(bankAmt), h = Math.abs(humanAmt);
-      exact = Math.abs(b - h) <= 0.011;
-      var tipOk = !exact && bankAmt > 0 && b > h && b <= h * (1 + tip) + 0.005 && (dining || ms >= 0.5);
+      exact = sameAmount(b, h);
+      // The only way a charge of another amount is the same purchase: a meal that was charged for a little more than
+      // its receipt shows (the tip went on after the receipt was printed), at a place whose name fits the entry well,
+      // and not before the day on the receipt. Anything looser, such as "any charge a little higher on that card" or
+      // "another charge at the same store", puts unrelated charges in front of people as possible matches and hands a
+      // purchase to whatever was bought next.
+      var tipOk = !exact && dining && bankAmt > 0 && b > h && b <= h * (1 + tip) + 0.005 && ms >= TIP_NAME_FIT && d >= 0;
       if (!exact && !tipOk) continue;
     }
     var score = (exact ? 3 : 1) + 2 * ms + (1 - Math.min(Math.abs(d), 10) / 10) +
@@ -1101,7 +1111,7 @@ function xcSummary(out) {
 <script>
 (function(){
 'use strict';
-var VERSION='1.0-bc18abe7', WAITED={}, RECENT_SHOWN=12;
+var VERSION='1.0-6ab44056', WAITED={}, RECENT_SHOWN=12;
 var st={db:null,conn:null,state:null,stateAt:0,owner:'',askOwner:false,auto:false,marking:false,queue:[],draft:null,editing:'',busy:false,flushing:false,again:false,flushWait:null,budgetOpen:'',
   link:'',linkMsg:'',loading:false,install:null,thumbs:{},fails:0,retryTimer:0,confirm:'',confirmTimer:0,reconnect:false,update:false};
 function $(id){return document.getElementById(id);}

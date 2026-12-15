@@ -1,7 +1,7 @@
-// Expense Capture: keeps a copy of the app on the phone so it opens without a connection, takes pictures shared from
+// New Day, the household expense app: keeps a copy of the app on the phone so it opens without a connection, takes pictures shared from
 // other apps, and sends what is waiting when the connection comes back.
-var VERSION = '1.0-bc18abe7', PREFIX = 'expenses-', CACHE = PREFIX + VERSION;
-var FILES = ['./index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png',
+var VERSION = '1.0-6ab44056', PREFIX = 'expenses-', CACHE = PREFIX + VERSION;
+var FILES = ['./index.html', './manifest.webmanifest', './icon-sunrise-192.png', './icon-sunrise-512.png', './icon-sunrise-maskable-512.png', './apple-touch-icon.png',
   './fonts/hanken-grotesk.woff2', './fonts/jetbrains-mono.woff2'];
 var HOME = new URL('./', self.location.href), SHARE = new URL('./share', self.location.href).pathname, INDEX = new URL('./index.html', self.location.href).href;
 

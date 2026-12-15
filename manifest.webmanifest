@@ -1,6 +1,6 @@
 {
- "name": "Expense Capture",
- "short_name": "Expenses",
+ "name": "New Day",
+ "short_name": "New Day",
  "description": "Records household expenses in your own Google Sheet, with or without a connection.",
  "id": "./",
  "start_url": "./",
@@ -10,12 +10,12 @@
  "background_color": "#F3F6F2",
  "theme_color": "#1F6B52",
  "icons": [
-  { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-  { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-  { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  { "src": "icon-sunrise-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+  { "src": "icon-sunrise-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+  { "src": "icon-sunrise-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
  ],
  "shortcuts": [
-  { "name": "Quick entry", "short_name": "Quick entry", "url": "./?do=quick", "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }] }
+  { "name": "Quick entry", "short_name": "Quick entry", "url": "./?do=quick", "icons": [{ "src": "icon-sunrise-192.png", "sizes": "192x192", "type": "image/png" }] }
  ],
  "share_target": {
   "action": "./share",
