@@ -100,6 +100,20 @@ body.drop main{outline:2px dashed var(--accent);outline-offset:6px;border-radius
 .notice button{margin:6px 0 0;display:block}
 
 .work{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px}
+.rpics{display:flex;gap:8px;overflow-x:auto}
+.rpictip{margin-top:4px;color:var(--muted);font-size:.82rem}
+.rpictip[hidden]{display:none}
+.rpic{flex:0 0 auto;min-width:96px;max-width:100%;height:160px;border:1px solid var(--line);border-radius:8px;background:var(--receipt);overflow:hidden;display:flex;align-items:center;justify-content:center}
+.rpic.wait,.rpic.none{flex:1 1 auto;flex-direction:column;gap:4px;padding:8px 12px;height:auto;min-height:56px;color:var(--muted);font-size:.86rem;text-align:center}
+.rpicbtn{display:block;height:100%;padding:0;border:0;background:none;cursor:zoom-in}
+.rpicbtn img{display:block;height:100%;width:auto;max-width:none}
+.rpicview{position:fixed;inset:0;z-index:50;background:#0B0F0D;display:flex;flex-direction:column}
+.rpicview[hidden]{display:none}
+.rpicbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:calc(8px + env(safe-area-inset-top)) 12px 8px;color:#E6EEE9;font-size:.9rem}
+.rpicbar .btn{background:#18211C;border-color:#2B372F;color:#E6EEE9}
+.rpicpane{flex:1 1 auto;overflow:auto;-webkit-overflow-scrolling:touch;padding-bottom:env(safe-area-inset-bottom)}
+.rpicpane img{display:block;width:100%;height:auto;cursor:zoom-in}
+.rpicpane.zoom img{width:250%;cursor:zoom-out}
 .work h2{color:var(--ink)}
 .row{display:flex;gap:10px;flex-wrap:wrap} .row>*{flex:1 1 140px;min-width:0} .row.wide>*{flex:1 1 220px}
 .f{display:flex;flex-direction:column;gap:4px;font-size:.8rem;color:var(--muted);font-weight:600}
@@ -209,6 +223,10 @@ button.ent:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 <div class="notice" id="notice" role="status" hidden></div>
 
 <section class="work" id="work" hidden aria-live="polite"></section>
+<div class="rpicview" id="picView" role="dialog" aria-modal="true" aria-labelledby="picTitle" hidden>
+  <div class="rpicbar"><span id="picTitle">Receipt</span><button class="btn sm" id="picClose" type="button">Close</button></div>
+  <div class="rpicpane" id="picPane"><img id="picBig" alt="Receipt"></div>
+</div>
 
 <section class="recent" id="queueBox" aria-labelledby="queueLabel" hidden>
   <div class="rhead"><h2 id="queueLabel">On this phone</h2><button class="link" id="sendBtn" type="button">Send now</button></div>
@@ -667,8 +685,47 @@ function isHubFlag(s) { s = String(s || ''); return s.indexOf('Check: ') === 0 |
 // A purchase that was read from a picture and saved with nobody looking at it first says so in its Receipt column, until a
 // person has checked it: in the app (saving it there is the check) or by changing that cell in the sheet.
 var PHOTO_UNCHECKED = 'Photo, not checked', PHOTO_CHECKED = 'Photo, checked';
+// The picture of a receipt that was kept (in a Google Drive folder, see hubPicKeep_) is named in the Receipt cell of its
+// entry, behind the words that say how the entry came in: "Photo, checked, picture https://drive.google.com/file/d/.../view".
+// The words in front are the mark the hub goes by. The address is what a person clicks in the sheet, and because it is
+// part of the cell's own text it goes wherever that text goes: into the bank's row when a receipt fills one in, through
+// an edit in the app, through "checked". A long receipt photographed in parts has one address for each part.
+var PIC = { HEAD: 'https://drive.google.com/file/d/', TAIL: '/view', MAX: 6 };
+var PIC_PART = /,?\s*\bpictures?:?\s+((?:https:\/\/drive\.google\.com\/file\/d\/[A-Za-z0-9_-]{10,100}\/view\s*)+)$/i;
+function receiptText(v) { return String(v === null || v === undefined ? '' : v); }
+// The Receipt text without its pictures: the mark.
+function receiptMark(text) { return receiptText(text).replace(PIC_PART, '').replace(/\s+$/, ''); }
+// The Drive files named in a Receipt text, in order, each once.
+function receiptPics(text) {
+  var m = receiptText(text).match(PIC_PART), out = [];
+  if (!m) return out;
+  var re = /\/file\/d\/([A-Za-z0-9_-]{10,100})\/view/g, one;
+  while ((one = re.exec(m[1])) !== null) if (out.indexOf(one[1]) < 0 && out.length < PIC.MAX) out.push(one[1]);
+  return out;
+}
+// A mark with pictures behind it. ids: Drive file ids; anything that is not one is left out.
+function receiptWith(mark, ids) {
+  var m = receiptMark(mark), urls = [], seen = {}, i;
+  for (i = 0; i < (ids || []).length && urls.length < PIC.MAX; i++) {
+    var id = String(ids[i] === null || ids[i] === undefined ? '' : ids[i]);
+    if (!/^[A-Za-z0-9_-]{10,100}$/.test(id) || seen['i' + id]) continue;
+    seen['i' + id] = 1; urls.push(PIC.HEAD + id + PIC.TAIL);
+  }
+  if (!urls.length) return m;
+  var word = urls.length > 1 ? 'pictures ' : 'picture ';
+  return (m ? m + ', ' + word : word.charAt(0).toUpperCase() + word.slice(1)) + urls.join(' ');
+}
+// Every picture kept with a purchase, over all its rows.
+function purchasePics(p) {
+  var out = [], i, j;
+  for (i = 0; i < ((p && p.rows) || []).length; i++) {
+    var ids = receiptPics(p.rows[i].receipt);
+    for (j = 0; j < ids.length; j++) if (out.indexOf(ids[j]) < 0 && out.length < PIC.MAX) out.push(ids[j]);
+  }
+  return out;
+}
 function isUnchecked(receipt) {
-  return String(receipt === null || receipt === undefined ? '' : receipt).replace(/\s+/g, ' ').trim().toLowerCase() === PHOTO_UNCHECKED.toLowerCase();
+  return receiptMark(receipt).replace(/\s+/g, ' ').trim().toLowerCase() === PHOTO_UNCHECKED.toLowerCase();
 }
 function purchaseUnchecked(p) {
   for (var i = 0; i < ((p && p.rows) || []).length; i++) if (isUnchecked(p.rows[i].receipt)) return true;
@@ -709,6 +766,8 @@ function purchaseView(p) {
     status: p.status || '', account: p.account || '', note: String(first.note || ''), source: String(p.source || ''), bank: !!p.bankId,
     posted: String(first.postedDate || ''), entered: String(first.enteredAt || ''), review: review, lines: lines };
   if (purchaseUnchecked(p)) view.unchecked = true;         // read from a picture and saved with nobody checking it yet
+  var pics = purchasePics(p).length;
+  if (pics) view.pics = pics;                              // how many pictures of its receipt are kept with it
   return view;
 }
 // A change a person makes to a purchase that is already in the ledger.
@@ -796,7 +855,8 @@ function planEdit(p, e, accounts, now) {
   }
   var moved = acct !== (first.account || ''), pid = first.purchaseId || newId('P');
   // A person saving it is the check a picture that was read by itself was waiting for.
-  var slip = purchaseUnchecked(p) ? PHOTO_CHECKED : (first.receipt || '');
+  // The pictures kept with it stay with it, whichever of its rows named them.
+  var slip = receiptWith(purchaseUnchecked(p) ? PHOTO_CHECKED : receiptMark(first.receipt), purchasePics(p));
   function counted(name) {
     var a = (accounts && Object.prototype.hasOwnProperty.call(accounts, name)) ? accounts[name] : null;
     return (a && a.counts === false) ? 'No' : 'Yes';
@@ -930,11 +990,27 @@ function xcLocked(fn) {
   return Promise.resolve().then(fn);
 }
 
+// The pictures an entry was made from go along when it is saved, so that the sheet can keep them with the entry. Only
+// when the sheet's script says that it keeps pictures (keeps, in what it last told this device): an older script
+// would not know what to do with them. Something that cannot be worked out here sends the entry without them.
+function xcPics(db, it) {
+  var blobs = it.blobs || [];
+  if (!blobs.length) return Promise.resolve([]);
+  return xcGet(db, 'kv', 'state').then(function (s) {
+    if (!(s && s.data && s.data.keeps === true)) return [];
+    return Promise.all(blobs.slice(0, 6).map(function (b) {
+      return xcB64(b).then(function (d) { return { type: b.type || 'image/jpeg', data: d }; });
+    }));
+  }).catch(function () { return []; });
+}
 // An entry that is ready goes to the ledger. Whatever the answer, the item on this device is left in a state a person can act on.
 function xcSend(db, conn, it, out) {
   it.tries = (it.tries || 0) + 1;
-  return xcPut(db, 'queue', it).then(function () {
-    return xcPost(conn, { action: 'add', entry: it.entry, decision: it.decision || null }, XC.SEND_MS);
+  return xcPut(db, 'queue', it).then(function () { return xcPics(db, it); }).then(function (imgs) {
+    var ask = { action: 'add', entry: it.entry, decision: it.decision || null };
+    if (imgs.length) ask.images = imgs;
+    // With pictures in it the request is as large as one that sends a picture to be read, and gets as long.
+    return xcPost(conn, ask, imgs.length ? XC.READ_MS : XC.SEND_MS);
   }).then(function (res) {
     var msg = String(res.message || '');
     if (res.ok && (res.result === 'saved' || res.result === 'updated' || res.result === 'already')) {
@@ -1028,7 +1104,8 @@ function xcRead(db, conn, it, out) {
           var chain = Promise.resolve();
           extra.forEach(function (r, k) {
             chain = chain.then(function () {
-              return xcPut(db, 'queue', { id: xcNewId(), created: (it.created || Date.now()) + k + 1, kind: 'receipt', state: 'check', draft: xcDraft(r, who, it.created), tries: 0, error: '' });
+              // Each carries the picture it was read from, so that the picture can be kept with whichever of them is saved.
+              return xcPut(db, 'queue', { id: xcNewId(), created: (it.created || Date.now()) + k + 1, kind: 'receipt', state: 'check', draft: xcDraft(r, who, it.created), blobs: blobs, tries: 0, error: '' });
             });
           });
           return chain;
@@ -1111,9 +1188,9 @@ function xcSummary(out) {
 <script>
 (function(){
 'use strict';
-var VERSION='1.0-6ab44056', WAITED={}, RECENT_SHOWN=12;
+var VERSION='1.0-51e266cf', WAITED={}, RECENT_SHOWN=12;
 var st={db:null,conn:null,state:null,stateAt:0,owner:'',askOwner:false,auto:false,marking:false,queue:[],draft:null,editing:'',busy:false,flushing:false,again:false,flushWait:null,budgetOpen:'',
-  link:'',linkMsg:'',loading:false,install:null,thumbs:{},fails:0,retryTimer:0,confirm:'',confirmTimer:0,reconnect:false,update:false};
+  link:'',linkMsg:'',loading:false,install:null,thumbs:{},picUrls:{},picOrder:[],fails:0,retryTimer:0,confirm:'',confirmTimer:0,reconnect:false,update:false};
 function $(id){return document.getElementById(id);}
 function h(tag,attrs,kids){
   var e=document.createElement(tag),k;
@@ -1762,8 +1839,40 @@ function openEntry(v,can,why){
   var cash=v.status==='Cash'||v.account==='Cash';
   st.draft={kind:'entry',can:!!can&&lines.length>0,why:why||'',id:v.id||'',mark:v.mark||'',merchant:v.merchant||'',date:v.date||'',total:Number(v.total)||0,lines:lines,
     cats:v.cats||[],account:cash?'':(v.account||''),cash:cash,who:v.who||'',note:v.note||'',bank:!!v.bank,status:v.status||'',source:v.source||'',
-    entered:v.entered||'',posted:v.posted||'',review:v.review||'',unchecked:v.unchecked===true};
+    entered:v.entered||'',posted:v.posted||'',review:v.review||'',unchecked:v.unchecked===true,pics:Math.max(0,Math.round(Number(v.pics))||0)};
   note(''); renderEntry();
+}
+// The pictures of the receipt that are kept with an entry, shown small above everything else about it. The page this
+// runs in says how one is fetched (entryPicture: it takes the purchase and which of its pictures, counted from 0, and
+// gives a promise of an address an image can be shown from) and how one is shown large (entryPicOpen). A page that
+// can fetch none shows nothing here.
+function entryPics(d){
+  if(!(d.pics>0)||typeof entryPicture!=='function') return null;
+  var of=Math.min(d.pics,6), strip=h('div',{class:'rpics',id:'enPics'});
+  // Said once a picture is there to be tapped.
+  var tip=h('div',{class:'rpictip',id:'enPicTip',text:of>1?'Tap a picture to see it large.':'Tap the picture to see it large.'}); tip.hidden=true;
+  for(var k=0;k<of;k++) strip.appendChild(picSlot(d.id,k,of,tip));
+  return h('div',{class:'rpicbox',id:'enPicBox'},[strip,tip]);
+}
+function picSlot(id,k,of,tip){
+  var slot=h('div',{class:'rpic wait',id:'enPic'+k}), what=of>1?'picture '+(k+1)+' of '+of+' of the receipt':'the picture of the receipt';
+  function load(){
+    slot.textContent=''; slot.className='rpic wait';
+    slot.appendChild(h('span',{text:'Loading '+what}));
+    entryPicture(id,k).then(function(url){
+      slot.textContent=''; slot.className='rpic';
+      var img=h('img',{src:url,alt:of>1?'Receipt, picture '+(k+1)+' of '+of:'Receipt'});
+      slot.appendChild(h('button',{class:'rpicbtn',type:'button',title:'Enlarge','aria-label':'Enlarge '+what,
+        onclick:function(){ if(typeof entryPicOpen==='function') entryPicOpen(url,of>1?'Receipt, picture '+(k+1)+' of '+of:'Receipt'); }},[img]));
+      if(tip) tip.hidden=false;
+    },function(e){
+      slot.textContent=''; slot.className='rpic none';
+      slot.appendChild(h('span',{text:String((e&&e.message)||'The picture could not be loaded.')}));
+      slot.appendChild(h('button',{class:'link',type:'button',text:'Try again',onclick:load}));
+    });
+  }
+  load();
+  return slot;
 }
 // The lines as they will be saved. With one line it is the whole total. With several, a difference between the lines and
 // the total goes to the largest line the person has not just typed an amount into, so what they typed stands.
@@ -1801,7 +1910,8 @@ function renderEntry(){
   // Read from a picture and saved with nobody looking at it: saving it from here is the check, and takes the label away.
   var head=[h('h2',{text:'In the ledger'}), status?h('p',{class:'aside',id:'enStatus',text:status}):null,
     d.unchecked?h('div',{class:'notice',id:'enPhoto',text:'Read from a picture and saved without anyone checking it. Look it over, change what is wrong, then mark it as checked.'}):null,
-    check?h('div',{class:'notice',id:'enReview',text:'To check: '+check}):null];
+    check?h('div',{class:'notice',id:'enReview',text:'To check: '+check}):null,
+    entryPics(d)];
   if(!d.can){
     // Nothing can be changed from here: what is known is listed.
     var facts=[['Store',d.merchant||'(no merchant)'],['Date',prettyDate(d.date)||d.date],['Total',money(d.total)],
@@ -2069,7 +2179,9 @@ async function saveDraft(){
   try{
     var prev=st.editing?await xcGet(st.db,'queue',id):null, it=prev||{id:id,created:Date.now()};
     it.kind=d.kind; it.draft=clone(d); it.state='send'; it.decision=null; it.candidates=null; it.preselect=-1; it.error=''; it.hint=''; it.tries=0;
-    delete it.blobs; delete it.pics;
+    // The picture it was made from stays with it until it is sent when the sheet keeps pictures: it then goes along.
+    if(!(st.state&&st.state.keeps===true)) delete it.blobs;
+    delete it.pics;
     it.entry={id:id,kind:d.kind,date:toIso(d.date),merchant:String(d.merchant||'').trim(),total:d.total,parts:parts,note:String(d.note||''),who:d.who||'',
       account:d.cash?'':(d.account||''),cash:!!d.cash,at:it.created};
     // A card the receipt showed and the sheet did not know goes along with the account chosen for it, to be remembered there.
@@ -2161,6 +2273,41 @@ async function byHand(id){
   await loadQueue(); renderQueue();
 }
 
+/* ---------- the picture of a receipt, kept with its entry ---------- */
+// Fetched from the sheet when an entry that has one is opened (the sheet keeps the pictures in Google Drive and hands
+// one over for the entry it belongs to). What was fetched stays for as long as the app is open, the last few of them.
+var PIC_KEEP=12;
+function entryPicture(id,k){
+  var key=id+'#'+k, had=st.picUrls[key];
+  if(had) return Promise.resolve(had);
+  if(!st.conn) return Promise.reject(new Error('This phone is not connected to the ledger.'));
+  if(!online()) return Promise.reject(new Error('The picture shows when you are back online.'));
+  return xcPost(st.conn,{action:'pic',id:id,n:k},60000).then(function(res){
+    if(!res.ok||typeof res.data!=='string'||!res.data) throw new Error(res.message||'The picture could not be loaded.');
+    var bin=atob(res.data), bytes=new Uint8Array(bin.length), i;
+    for(i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+    var url=URL.createObjectURL(new Blob([bytes],{type:/^image\//.test(String(res.type))?res.type:'image/jpeg'}));
+    st.picUrls[key]=url; st.picOrder.push(key);
+    while(st.picOrder.length>PIC_KEEP){ var old=st.picOrder.shift(); try{ URL.revokeObjectURL(st.picUrls[old]); }catch(e){} delete st.picUrls[old]; }
+    return url;
+  },function(e){
+    throw new Error(e&&e.xc==='net'?'The picture could not be loaded: the ledger was not reached.':((e&&e.message)||'The picture could not be loaded.'));
+  });
+}
+// The picture, as large as the screen is wide. A tap on it enlarges it further, and another tap fits it again.
+function entryPicOpen(url,title){
+  $('picBig').src=url; $('picBig').alt=title||'Receipt'; $('picTitle').textContent=title||'Receipt';
+  $('picPane').className='rpicpane'; $('picView').hidden=false; $('picPane').scrollTop=0; $('picPane').scrollLeft=0;
+  // The phone's own Back closes the picture, not the app.
+  try{ history.pushState({pic:1},''); st.picBack=true; }catch(e){ st.picBack=false; }
+  $('picClose').focus();
+}
+function entryPicClose(fromBack){
+  if($('picView').hidden) return;
+  $('picView').hidden=true; $('picBig').removeAttribute('src');
+  if(st.picBack&&!fromBack){ st.picBack=false; try{ history.back(); }catch(e){} } else st.picBack=false;
+}
+
 /* ---------- sending ---------- */
 function requestSync(){
   try{ if('serviceWorker' in navigator) navigator.serviceWorker.ready.then(function(reg){ if(reg.sync&&reg.sync.register) return reg.sync.register(XC.TAG); }).catch(function(){}); }catch(e){}
@@ -2231,6 +2378,16 @@ async function takeShared(){
 $('quickBtn').addEventListener('click',async function(){ if(st.busy) return; if(st.editing) await closeWork(); note(''); renderQuick(); });
 $('moreBtn').addEventListener('click',function(){ st.more=!st.more; renderRecent(); });
 $('autoBox').addEventListener('change',function(){ setAuto(this.checked); });
+$('picClose').addEventListener('click',function(){ entryPicClose(false); });
+// A tap enlarges the picture around the spot that was tapped; the next tap fits it to the screen again.
+$('picBig').addEventListener('click',function(e){
+  var p=$('picPane'), was=this.getBoundingClientRect(), fx=(e.clientX-was.left)/Math.max(was.width,1), fy=(e.clientY-was.top)/Math.max(was.height,1), zoom=p.className.indexOf('zoom')<0;
+  p.className=zoom?'rpicpane zoom':'rpicpane';
+  var now=this.getBoundingClientRect();
+  p.scrollLeft=zoom?Math.max(0,fx*now.width-p.clientWidth/2):0; p.scrollTop=Math.max(0,fy*now.height-p.clientHeight/2);
+});
+window.addEventListener('popstate',function(){ entryPicClose(true); });
+document.addEventListener('keydown',function(e){ if(e.key==='Escape') entryPicClose(false); });
 // Refresh says what it is doing where it was tapped: when nothing has changed in the ledger, nothing else on the page moves.
 $('refreshBtn').addEventListener('click',function(){
   if(!online()){ note('There is no connection right now. This shows what was in the ledger at '+(st.stateAt?when(st.stateAt):'the last connection')+'.'); return; }

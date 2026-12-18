@@ -1,6 +1,6 @@
 // New Day, the household expense app: keeps a copy of the app on the phone so it opens without a connection, takes pictures shared from
 // other apps, and sends what is waiting when the connection comes back.
-var VERSION = '1.0-6ab44056', PREFIX = 'expenses-', CACHE = PREFIX + VERSION;
+var VERSION = '1.0-51e266cf', PREFIX = 'expenses-', CACHE = PREFIX + VERSION;
 var FILES = ['./index.html', './manifest.webmanifest', './icon-sunrise-192.png', './icon-sunrise-512.png', './icon-sunrise-maskable-512.png', './apple-touch-icon.png',
   './fonts/hanken-grotesk.woff2', './fonts/jetbrains-mono.woff2'];
 var HOME = new URL('./', self.location.href), SHARE = new URL('./share', self.location.href).pathname, INDEX = new URL('./index.html', self.location.href).href;
@@ -102,11 +102,27 @@ function xcLocked(fn) {
   return Promise.resolve().then(fn);
 }
 
+// The pictures an entry was made from go along when it is saved, so that the sheet can keep them with the entry. Only
+// when the sheet's script says that it keeps pictures (keeps, in what it last told this device): an older script
+// would not know what to do with them. Something that cannot be worked out here sends the entry without them.
+function xcPics(db, it) {
+  var blobs = it.blobs || [];
+  if (!blobs.length) return Promise.resolve([]);
+  return xcGet(db, 'kv', 'state').then(function (s) {
+    if (!(s && s.data && s.data.keeps === true)) return [];
+    return Promise.all(blobs.slice(0, 6).map(function (b) {
+      return xcB64(b).then(function (d) { return { type: b.type || 'image/jpeg', data: d }; });
+    }));
+  }).catch(function () { return []; });
+}
 // An entry that is ready goes to the ledger. Whatever the answer, the item on this device is left in a state a person can act on.
 function xcSend(db, conn, it, out) {
   it.tries = (it.tries || 0) + 1;
-  return xcPut(db, 'queue', it).then(function () {
-    return xcPost(conn, { action: 'add', entry: it.entry, decision: it.decision || null }, XC.SEND_MS);
+  return xcPut(db, 'queue', it).then(function () { return xcPics(db, it); }).then(function (imgs) {
+    var ask = { action: 'add', entry: it.entry, decision: it.decision || null };
+    if (imgs.length) ask.images = imgs;
+    // With pictures in it the request is as large as one that sends a picture to be read, and gets as long.
+    return xcPost(conn, ask, imgs.length ? XC.READ_MS : XC.SEND_MS);
   }).then(function (res) {
     var msg = String(res.message || '');
     if (res.ok && (res.result === 'saved' || res.result === 'updated' || res.result === 'already')) {
@@ -200,7 +216,8 @@ function xcRead(db, conn, it, out) {
           var chain = Promise.resolve();
           extra.forEach(function (r, k) {
             chain = chain.then(function () {
-              return xcPut(db, 'queue', { id: xcNewId(), created: (it.created || Date.now()) + k + 1, kind: 'receipt', state: 'check', draft: xcDraft(r, who, it.created), tries: 0, error: '' });
+              // Each carries the picture it was read from, so that the picture can be kept with whichever of them is saved.
+              return xcPut(db, 'queue', { id: xcNewId(), created: (it.created || Date.now()) + k + 1, kind: 'receipt', state: 'check', draft: xcDraft(r, who, it.created), blobs: blobs, tries: 0, error: '' });
             });
           });
           return chain;
